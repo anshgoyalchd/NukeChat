@@ -69,7 +69,7 @@ function replaceMeta(html, { title, description, canonical, ogType, jsonLd, body
 
   // Pre-rendered Body Content inside <div id="root">
   if (bodyContent) {
-    res = res.replace('<div id="root"></div>', `<div id="root">${bodyContent}</div>`);
+    res = res.replace(/<div id="root">[\s\S]*?<\/body>/i, `<div id="root">${bodyContent}</div>\n  </body>`);
   }
 
   return res;
