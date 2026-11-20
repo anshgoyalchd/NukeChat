@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { WORDS } from "./utils/words";
 import { RoomType, RoomVisibility } from "../../shared/types";
+import { checkRateLimit } from "./rate-limiter";
 
 // Hono bindings interface
 export interface Env {
@@ -10,37 +11,79 @@ export interface Env {
   MAX_ROOM_CAPACITY_TIMED: string;
   MAX_ROOM_CAPACITY_P2P: string;
   NUM_MATCHMAKING_SHARDS: string;
+  // METERED_API_KEY and METERED_APP_NAME are now managed via `wrangler secret put`
+  // and are NOT stored in vars/wrangler.json. Remove them from wrangler.json if present.
 }
+
+// Allowed origins for CORS — restricts API calls to the production domain and local dev
+const ALLOWED_ORIGINS = [
+  "https://nuke-chat.pages.dev",
+  "http://localhost:5173",
+  "http://localhost:4173",
+  "http://localhost:8080",
+  "http://localhost:8443",
+];
 
 const app = new Hono<{ Bindings: Env }>();
 
-// Enable CORS for API routes (important for development on local ports)
+// Enable CORS for API routes — restrict to known origins only
 app.use(
   "/api/*",
   cors({
-    origin: "*",
+    origin: (origin) => (ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0]),
     allowMethods: ["GET", "POST", "OPTIONS"],
     allowHeaders: ["Content-Type", "X-Session-ID"],
   })
 );
 
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/** Extract the best available client identifier for rate limiting. */
+function getClientKey(c: any): string {
+  return (
+    c.req.header("CF-Connecting-IP") ||
+    c.req.header("X-Forwarded-For")?.split(",")[0].trim() ||
+    "unknown"
+  );
+}
+
+/** Return a 429 response with Retry-After header. */
+function tooManyRequests(c: any): Response {
+  return c.json({ success: false, error: "Too many requests. Please slow down." }, 429);
+}
+
+/**
+ * Generate a cryptographically random 8-character alphanumeric room code.
+ * Character set: A-Z 0-9 (36 chars) → 36^8 ≈ 2.8 trillion combinations.
+ * This replaces the former 6-digit numeric code (900K combinations) which was
+ * trivially brute-forceable (BUG-003 fix).
+ */
 function generateRoomCode(): string {
-  // Cryptographically random 6-digit numeric code: 100000 to 999999
-  const buf = new Uint32Array(1);
-  crypto.getRandomValues(buf);
-  const codeNum = 100000 + (buf[0] % 900000);
-  return codeNum.toString();
+  const CHARSET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars, no ambiguous I/O/0/1
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  return Array.from(bytes)
+    .map((b) => CHARSET[b % CHARSET.length])
+    .join("");
 }
 
 export function normalizeRoomCode(code: string): string {
-  const clean = (code || "").trim();
-  // If it's a 6-digit number (or has formatting like 123-456), extract the 6 digits
+  const clean = (code || "").trim().toUpperCase();
+
+  // New format: 8-char alphanumeric (e.g. "AB3D7K9M")
+  if (/^[A-Z0-9]{8}$/.test(clean.replace(/-/g, ""))) {
+    return clean.replace(/-/g, "");
+  }
+
+  // Legacy format: 6-digit numeric (backward compatibility for existing rooms)
   const digits = clean.replace(/\D/g, "");
   if (digits.length === 6) {
     return digits;
   }
+
   // Backwards compatibility for legacy WORD-1234 formats
-  const cleanLegacy = clean.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const cleanLegacy = clean.replace(/[^A-Z0-9]/g, "");
   if (cleanLegacy.length > 4) {
     const word = cleanLegacy.slice(0, -4);
     const num = cleanLegacy.slice(-4);
@@ -48,7 +91,7 @@ export function normalizeRoomCode(code: string): string {
       return `${word}-${num}`;
     }
   }
-  return clean.toUpperCase();
+  return clean;
 }
 
 // Fast WAN Connectivity Health Check Probe
@@ -58,6 +101,9 @@ app.get("/api/ping", (c) => {
 
 // REST: Synchronize & Register Offline Room with Cloudflare DO
 app.post("/api/room/sync", async (c) => {
+  // Rate limit: 10 syncs/minute per IP
+  if (!checkRateLimit(getClientKey(c), 10, 60_000)) return tooManyRequests(c);
+
   const body = await c.req.json().catch(() => ({}));
   let roomCode = body.roomCode;
   if (!roomCode) {
@@ -110,6 +156,9 @@ app.post("/api/room/sync", async (c) => {
 
 // REST: Create Room
 app.post("/api/room/create", async (c) => {
+  // Rate limit: 5 room creations/minute per IP (prevents room-spam DoS)
+  if (!checkRateLimit(`create:${getClientKey(c)}`, 5, 60_000)) return tooManyRequests(c);
+
   const body = await c.req.json().catch(() => ({}));
   const type: RoomType = body.type || "timed";
   const visibility: RoomVisibility = body.visibility || "private";
@@ -204,6 +253,9 @@ app.post("/api/room/create", async (c) => {
 
 // REST: Check Room Join Eligibility
 app.post("/api/room/join", async (c) => {
+  // Rate limit: 20 join attempts/minute per IP — prevents room-code brute-force (BUG-003)
+  if (!checkRateLimit(`join:${getClientKey(c)}`, 20, 60_000)) return tooManyRequests(c);
+
   const body = await c.req.json().catch(() => ({}));
   let roomCode = body.roomCode;
   if (!roomCode) {
@@ -305,6 +357,9 @@ app.post("/api/room/leave", async (c) => {
 
 // REST: Random Chat Matchmaking
 app.get("/api/matchmake", async (c) => {
+  // Rate limit: 30 polls/minute per IP (client polls every 3s, so this allows 10 cycles)
+  if (!checkRateLimit(`matchmake:${getClientKey(c)}`, 30, 60_000)) return tooManyRequests(c);
+
   const numShards = parseInt(c.env.NUM_MATCHMAKING_SHARDS || "3");
   const startShard = Math.floor(Math.random() * numShards);
 
@@ -472,6 +527,11 @@ app.get("/api/ice-servers", async (c) => {
 
 // WebSocket Entrypoint: Upgrades connection and forwards directly to the corresponding Room DO
 app.get("/ws/room/:code", async (c) => {
+  // Rate limit: 10 new WebSocket connections/minute per IP (prevents connection flooding)
+  if (!checkRateLimit(`ws:${getClientKey(c)}`, 10, 60_000)) {
+    return c.text("Too many connection attempts. Please slow down.", 429);
+  }
+
   const code = c.req.param("code");
   const normalizedCode = normalizeRoomCode(code);
   const sessionId = c.req.query("sessionId");

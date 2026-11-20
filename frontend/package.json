@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build && node scripts/build-sw.cjs",
+    "build": "tsc && vite build && node scripts/generate-sitemap.cjs && node scripts/prerender-pages.cjs && node scripts/build-sw.cjs",
     "postbuild": "node scripts/ping-indexnow.cjs",
     "preview": "vite preview",
     "test": "vitest run"

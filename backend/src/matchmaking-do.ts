@@ -41,8 +41,8 @@ export class MatchmakingDO implements DurableObject {
     }
 
     if (path === "/pop") {
-      // Fetch the oldest registered room (queue style)
-      const cursor = this.db.exec("SELECT room_code, internal_room_id, salt, expires_at FROM matchmaking ORDER BY expires_at ASC LIMIT 1");
+      // BUG-007 fix: use RANDOM() to prevent predictable/targeted matchmaking pairing
+      const cursor = this.db.exec("SELECT room_code, internal_room_id, salt, expires_at FROM matchmaking ORDER BY RANDOM() LIMIT 1");
       const rows = Array.from(cursor);
 
       if (rows.length === 0) {

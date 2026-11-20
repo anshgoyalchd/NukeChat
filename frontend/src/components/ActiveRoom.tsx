@@ -80,6 +80,9 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
   const [iceServers, setIceServers] = useState<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
   const [myIdentityName, setMyIdentityName] = useState<string>(identityName);
 
+  // BUG-004: ref to hold selfPublicId before useWebSocket hook runs (avoids stale closure)
+  const selfPublicIdRef = useRef<string | null>(null);
+
   // Synchronize host role when creator returns or hostId changes
   useEffect(() => {
     if (isCreator) {
@@ -145,7 +148,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
           setCurrentHostId(payload.hostId);
         }
         // If this client joined, adopt server-confirmed (possibly deduplicated) identity
-        if (envelope.senderId === sessionId && payload.identity) {
+        if ((envelope.senderId === (selfPublicIdRef.current || sessionId)) && payload.identity) {
           setMyIdentityName(payload.identity);
         }
 
@@ -201,7 +204,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
         const studentName = envelope.payload?.identity || "Student";
         const studentAvatar = envelope.payload?.avatar || "";
 
-        if (isCreator || currentHostId === sessionId) {
+        if (isCreator || currentHostId === (selfPublicIdRef.current || sessionId)) {
           setParticipants((prev) => {
             let updated = prev;
             if (!updated.some((p) => p.id === studentId)) {
@@ -216,10 +219,10 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
                 },
               ];
             }
-            if (!updated.some((p) => p.id === sessionId)) {
+            if (!updated.some((p) => p.id === (selfPublicIdRef.current || sessionId))) {
               updated = [
                 {
-                  id: sessionId,
+                  id: selfPublicIdRef.current || sessionId,
                   identity: myIdentityName,
                   avatar: avatarUrl,
                   joinedAt: Date.now(),
@@ -232,7 +235,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
             // Broadcast authoritative ROOM_JOINED back so student and all peers are synchronized
             sendMessage(WsEventType.ROOM_JOINED, {
               participants: updated,
-              hostId: sessionId,
+              hostId: selfPublicIdRef.current || sessionId,
               identity: studentName,
             });
 
@@ -251,8 +254,8 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
         const payload = envelope.payload;
 
         if (roomType === "meet") {
-          // Classroom Q&A message
-          if (envelope.senderId === sessionId) return;
+          // Classroom Q&A message — skip our own echoes
+          if (envelope.senderId === (selfPublicIdRef.current || sessionId)) return;
           const sender = participants.find((p) => p.id === envelope.senderId);
           setMessages((prev) => [
             ...prev,
@@ -355,7 +358,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
   }, [getOrDeriveRoomKey, roomType, participants]);
 
   // WebSocket Hook
-  const { isConnected, isLocalDaemon, sendMessage, reconnect } = useWebSocket({
+  const { isConnected, isLocalDaemon, sendMessage, reconnect, selfPublicId } = useWebSocket({
     roomCode,
     sessionId,
     identityName,
@@ -365,6 +368,14 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
     onRoomExpired,
     backendUrl,
   });
+
+  // BUG-004: sync selfPublicId into ref so the handleWebSocketMessage callback (defined above)
+  // always reads the latest value without needing to be re-created every render.
+  useEffect(() => {
+    if (selfPublicId) {
+      selfPublicIdRef.current = selfPublicId;
+    }
+  }, [selfPublicId]);
 
   // WebRTC P2P Callbacks
   const handleP2PTextReceived = useCallback((msg: { messageId: string; senderId: string; senderName: string; avatar?: string; text: string; timestamp: number }) => {
@@ -458,6 +469,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
   // WebRTC Hook
   const webRTC = useWebRTC({
     sessionId,
+    selfPublicId: selfPublicId || undefined,
     roomCode,
     sendMessage,
     onTextReceived: handleP2PTextReceived,
@@ -503,6 +515,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
   const localMeet = useLocalMeet({
     roomCode,
     sessionId,
+    selfPublicId: selfPublicId || undefined,
     hostId: currentHostId,
     sendMessage,
     iceServers,
@@ -606,6 +619,13 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
 
   const handleSendFile = (file: File) => {
     if (roomType !== "p2p") return;
+
+    // BUG-010 fix: reject files over 100 MB to prevent memory exhaustion in peer browsers
+    const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024; // 100 MB
+    if (file.size > MAX_FILE_SIZE_BYTES) {
+      alert(`File is too large (${(file.size / 1024 / 1024).toFixed(1)} MB). Maximum file size is 100 MB.`);
+      return;
+    }
     
     // Trigger P2P file sender (registers in persistent host registry & broadcasts offer)
     const sent = webRTC.sendP2PFile(file);

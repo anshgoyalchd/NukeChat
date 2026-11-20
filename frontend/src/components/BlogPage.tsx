@@ -48,33 +48,40 @@ export const BlogPage: React.FC<BlogPageProps> = ({ currentHash, onBack }) => {
           {BLOG_POSTS.map((p) => (
             <article
               key={p.slug}
-              onClick={() => {
-                window.location.hash = `#/blog/${p.slug}`;
-              }}
-              className="group cursor-pointer flex flex-col bg-surface border border-[#E4E2DD] hover:border-indigo-500/40 p-5 rounded-3xl shadow-sm hover:shadow-md transition-all duration-300 relative overflow-hidden"
+              className="group flex flex-col bg-surface border border-[#E4E2DD] hover:border-indigo-500/40 p-5 rounded-3xl shadow-sm hover:shadow-md transition-all duration-300 relative overflow-hidden"
             >
-              {/* Category Badge */}
-              <div className="flex items-center justify-between mb-4">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#EEF2F6] border border-[#E4E2DD]/85 text-[#475569] font-bold text-[9px] uppercase tracking-wider rounded-md">
-                  <Tag className="w-2.5 h-2.5" aria-hidden="true" /> {p.category}
-                </span>
-                <span className="text-[10px] text-secondaryText/80 font-medium flex items-center gap-1">
-                  <Clock className="w-3.5 h-3.5" aria-hidden="true" /> {p.readTime}
-                </span>
-              </div>
+              <a
+                href={`/blog/${p.slug}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  window.history.pushState(null, "", `/blog/${p.slug}`);
+                  window.dispatchEvent(new Event("popstate"));
+                }}
+                className="flex flex-col h-full text-inherit no-underline cursor-pointer"
+              >
+                {/* Category Badge */}
+                <div className="flex items-center justify-between mb-4">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#EEF2F6] border border-[#E4E2DD]/85 text-[#475569] font-bold text-[9px] uppercase tracking-wider rounded-md">
+                    <Tag className="w-2.5 h-2.5" aria-hidden="true" /> {p.category}
+                  </span>
+                  <span className="text-[10px] text-secondaryText/80 font-medium flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5" aria-hidden="true" /> {p.readTime}
+                  </span>
+                </div>
 
-              <h2 className="text-base font-extrabold tracking-tight text-primaryText group-hover:text-indigo-600 transition-colors mb-2 leading-snug">
-                {p.title}
-              </h2>
+                <h2 className="text-base font-extrabold tracking-tight text-primaryText group-hover:text-indigo-600 transition-colors mb-2 leading-snug">
+                  {p.title}
+                </h2>
 
-              <p className="text-[11px] text-secondaryText leading-relaxed mb-6 flex-grow">
-                {p.description}
-              </p>
+                <p className="text-[11px] text-secondaryText leading-relaxed mb-6 flex-grow">
+                  {p.description}
+                </p>
 
-              <div className="pt-4 border-t border-[#E4E2DD]/60 text-[10px] font-bold text-indigo-600 flex items-center justify-between group-hover:translate-x-0.5 transition-transform duration-200">
-                <span>READ ARTICLE</span>
-                <span>→</span>
-              </div>
+                <div className="pt-4 border-t border-[#E4E2DD]/60 text-[10px] font-bold text-indigo-600 flex items-center justify-between group-hover:translate-x-0.5 transition-transform duration-200">
+                  <span>READ ARTICLE</span>
+                  <span>→</span>
+                </div>
+              </a>
             </article>
           ))}
         </div>
@@ -89,7 +96,13 @@ export const BlogPage: React.FC<BlogPageProps> = ({ currentHash, onBack }) => {
         {/* Back to Blog Button */}
         <button
           onClick={() => {
-            window.location.hash = "#/blog";
+            if (window.location.hash) {
+              window.location.hash = "#/blog";
+            }
+            if (window.location.pathname.startsWith("/blog/")) {
+              window.history.pushState(null, "", "/blog");
+              window.dispatchEvent(new Event("popstate"));
+            }
           }}
           className="group flex items-center gap-2 text-secondaryText hover:text-primaryText font-semibold text-xs tracking-wide uppercase transition-colors mb-8 select-none"
         >

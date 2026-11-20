@@ -1,1 +1,2 @@
 /api/*  https://nuke-chat-backend.ansh-goyalchd.workers.dev/api/:splat  200
+/*      /index.html                                                    200

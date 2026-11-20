@@ -19,6 +19,7 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="apple-touch-icon" sizes="192x192" href="/icon-192.png" />
     <link rel="apple-touch-icon" sizes="512x512" href="/icon-512.png" />
+    <link rel="alternate" type="text/markdown" href="/llms.txt" title="LLM Context" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -27,8 +28,8 @@
     <meta name="theme-color" content="#0B0B0C" />
     <title>Nuke Chat | Free Anonymous Chat Rooms &amp; Temporary Ephemeral Messenger</title>
     <meta name="application-name" content="Nuke Chat" />
-    <meta name="description" content="Nuke Chat is a secure, anonymous, accountless, and temporary web chat. Create end-to-end encrypted rooms or P2P mesh chats. Nuke the history anytime." />
-    <meta name="keywords" content="anonymous chat rooms, temporary chat room, disposable chat online, no signup chat, secure chat, end to end encrypted chat, WebRTC P2P chat, self destructing messages, Nuke Chat, free anonymous chat rooms, ephemeral messaging, private chat room" />
+    <meta name="description" content="Nuke Chat is a secure, anonymous, accountless, and temporary web chat. Create end-to-end encrypted rooms or direct P2P mesh chats. Nuke the history anytime." />
+    <meta name="keywords" content="anonymous chat rooms, temporary chat room, disposable chat online, no signup chat, secure chat, end to end encrypted chat, WebRTC P2P chat, self destructing messages, Nuke Chat, free anonymous chat rooms, ephemeral messaging, private chat room, discord alternative no phone number" />
     <meta name="robots" content="index, follow" />
     <link rel="canonical" href="https://nuke-chat.pages.dev/" />
 
@@ -47,28 +48,91 @@
     <meta name="twitter:description" content="Accountless, anonymous, secure. Self-destructing web chat with timed end-to-end encryption or direct P2P mesh connections. Talk, share files, and nuke it." />
     <meta name="twitter:image" content="https://nuke-chat.pages.dev/og-image.png" />
 
-    <!-- JSON-LD Structured Data for Google -->
+    <!-- Enhanced JSON-LD Structured Data Graph for Google & AI Engines -->
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "WebApplication",
-        "name": "Nuke Chat",
-        "url": "https://nuke-chat.pages.dev/",
-        "description": "Nuke Chat is a secure, anonymous, temporary communication web application designed to operate 100% within free-tier cloud infrastructure. No accounts, zero message retention, client-side encryption.",
-        "applicationCategory": "CommunicationApplication",
-        "operatingSystem": "All",
-        "browserRequirements": "Requires JavaScript. Requires WebRTC for P2P mode.",
-        "featureList": [
-          "Accountless & Ephemeral identity generation",
-          "Client-side AES-256-GCM encrypted timed chat rooms",
-          "Direct peer-to-peer WebRTC DataChannels chat",
-          "Nuke voting system to instantly wipe all chat data across clients"
-        ],
-        "offers": {
-          "@type": "Offer",
-          "price": "0.00",
-          "priceCurrency": "USD"
-        }
+        "@graph": [
+          {
+            "@type": "WebApplication",
+            "@id": "https://nuke-chat.pages.dev/#webapp",
+            "name": "Nuke Chat",
+            "url": "https://nuke-chat.pages.dev/",
+            "description": "Secure, anonymous, temporary communication web application. No accounts, zero message retention, client-side AES-256-GCM encryption, and WebRTC peer-to-peer file transfer.",
+            "applicationCategory": "CommunicationApplication",
+            "operatingSystem": "All",
+            "browserRequirements": "Requires JavaScript. Requires WebRTC for P2P mode.",
+            "featureList": [
+              "Accountless & Ephemeral identity generation",
+              "Client-side AES-256-GCM encrypted timed chat rooms",
+              "Direct peer-to-peer WebRTC DataChannels chat",
+              "Local Wi-Fi offline meeting support",
+              "Democratic Nuke voting system to instantly wipe all data"
+            ],
+            "offers": {
+              "@type": "Offer",
+              "price": "0.00",
+              "priceCurrency": "USD"
+            },
+            "author": {
+              "@type": "Person",
+              "@id": "https://www.linkedin.com/in/anshgoyalchd/#person",
+              "name": "Ansh Goyal",
+              "jobTitle": "Software Engineer",
+              "url": "https://www.linkedin.com/in/anshgoyalchd/",
+              "sameAs": [
+                "https://www.linkedin.com/in/anshgoyalchd/",
+                "https://github.com/anshgoyalchd"
+              ]
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "@id": "https://nuke-chat.pages.dev/#faq",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "What is Nuke Chat and how does it work?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Nuke Chat is a secure, temporary, and completely anonymous communication tool that doesn't retain logs, histories, or user accounts. You can create a room or join one with a unique room code, type under an automatically generated identity, and discard the room whenever you're done."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Are my chat messages encrypted and private?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes, entirely. For Timed Chat rooms, all text messages are encrypted client-side using AES-256-GCM. The encryption keys are derived from the room code and salt, and are never transmitted to our servers. For P2P Chat rooms, files and messages are sent directly from browser to browser using WebRTC Data Channels."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "What is the Nuke feature?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "The Nuke feature allows any participant in a room to initiate a vote to clear the chat. Once the vote passes (majority of active users agree), all chat records are permanently wiped from the server, client caches are cleared, and active WebSocket connections are immediately severed."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Do I need to sign up or download an app?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No registration, emails, or phone numbers are ever required. Nuke Chat is a zero-account web application that runs directly in your browser. Since we do not track sessions, your privacy is protected by default."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How long do chat rooms stay active?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "When creating a room, you can select an expiration timer of 15 minutes, 30 minutes, 1 hour, or 2 hours. Once the timer ends, the room and its messages are permanently destroyed. P2P mesh chat rooms also auto-destroy as soon as the last active user leaves."
+                }
+              }
+            ]
+          }
+        ]
       }
     </script>
 
@@ -77,7 +141,58 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   </head>
   <body class="bg-background text-primaryText antialiased">
-    <div id="root"></div>
+    <div id="root">
+      <!-- Semantic Static Fallback for Search Engines and AI Crawlers (Replaced on React Hydration) -->
+      <main style="max-width: 800px; margin: 0 auto; padding: 40px 20px; font-family: Inter, system-ui, sans-serif; color: #1e293b;">
+        <header style="text-align: center; margin-bottom: 32px;">
+          <p style="font-size: 11px; font-weight: 800; text-transform: uppercase; color: #f43f5e; letter-spacing: 1px;">💥 Nuke Chat</p>
+          <h1 style="font-size: 38px; font-weight: 900; color: #0f172a; line-height: 1.2; margin: 8px 0 16px;">
+            Talk. Share. <span style="color: #f43f5e;">Nuke It.</span>
+          </h1>
+          <p style="font-size: 15px; color: #64748b; line-height: 1.6; max-width: 600px; margin: 0 auto;">
+            Nuke Chat provides secure, temporary, and anonymous messaging rooms for people who don't want permanent conversation histories. Zero signup, zero tracking, zero database logs.
+          </p>
+        </header>
+
+        <section style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 16px; margin-bottom: 40px;">
+          <div style="border: 1px solid #e2e8f0; border-radius: 16px; padding: 16px; text-align: center; background: #ffffff;">
+            <h3 style="font-size: 14px; font-weight: 800; margin-bottom: 4px; color: #0f172a;">100% Anonymous</h3>
+            <p style="font-size: 11px; color: #64748b; line-height: 1.4;">No accounts, phone numbers, or profiles stored.</p>
+          </div>
+          <div style="border: 1px solid #e2e8f0; border-radius: 16px; padding: 16px; text-align: center; background: #ffffff;">
+            <h3 style="font-size: 14px; font-weight: 800; margin-bottom: 4px; color: #0f172a;">Self-Destructing</h3>
+            <p style="font-size: 11px; color: #64748b; line-height: 1.4;">Rooms disappear when empty or when expired.</p>
+          </div>
+          <div style="border: 1px solid #e2e8f0; border-radius: 16px; padding: 16px; text-align: center; background: #ffffff;">
+            <h3 style="font-size: 14px; font-weight: 800; margin-bottom: 4px; color: #0f172a;">Client-Side AES-GCM</h3>
+            <p style="font-size: 11px; color: #64748b; line-height: 1.4;">End-to-end encrypted before leaving your browser.</p>
+          </div>
+          <div style="border: 1px solid #e2e8f0; border-radius: 16px; padding: 16px; text-align: center; background: #ffffff;">
+            <h3 style="font-size: 14px; font-weight: 800; margin-bottom: 4px; color: #0f172a;">WebRTC P2P Mesh</h3>
+            <p style="font-size: 11px; color: #64748b; line-height: 1.4;">Direct browser-to-browser file and text transfer.</p>
+          </div>
+        </section>
+
+        <section style="margin-bottom: 40px; border-top: 1px solid #e2e8f0; padding-top: 32px;">
+          <h2 style="font-size: 20px; font-weight: 800; color: #0f172a; margin-bottom: 16px; text-align: center;">Frequently Asked Questions</h2>
+          <div style="font-size: 13px; color: #334155; line-height: 1.6;">
+            <p><strong>What is Nuke Chat?</strong> Nuke Chat is a zero-account, ephemeral instant messaging utility with client-side encryption and peer-to-peer file sharing.</p>
+            <p style="margin-top: 12px;"><strong>Are messages encrypted?</strong> Yes. Timed rooms use AES-256-GCM client-side encryption. P2P rooms stream directly between browsers via WebRTC.</p>
+            <p style="margin-top: 12px;"><strong>What is the Nuke button?</strong> A majority vote mechanism that immediately purges server memory and local browser cache.</p>
+          </div>
+        </section>
+
+        <footer style="text-align: center; font-size: 12px; color: #64748b; border-top: 1px solid #e2e8f0; padding-top: 24px;">
+          <nav>
+            <a href="/blog" style="color: #6366f1; text-decoration: none; font-weight: 600;">Technical Blog</a> · 
+            <a href="/privacy" style="color: #6366f1; text-decoration: none; font-weight: 600;">Privacy Policy</a> · 
+            <a href="/terms" style="color: #6366f1; text-decoration: none; font-weight: 600;">Terms of Service</a> · 
+            <a href="https://github.com/anshgoyalchd/NukeChat" style="color: #6366f1; text-decoration: none; font-weight: 600;">GitHub</a>
+          </nav>
+          <p style="margin-top: 8px;">Created with care by <a href="https://www.linkedin.com/in/anshgoyalchd/" style="color: #0f172a; text-decoration: none; font-weight: 600;">Ansh Goyal</a></p>
+        </footer>
+      </main>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

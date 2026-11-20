@@ -11,6 +11,7 @@ const STATIC_ASSETS = [
   "/icon-maskable-192.png",
   "/icon-maskable-512.png",
   "/apple-touch-icon.png",
+  "/ansh-goyal.jpg",
   "/robots.txt",
   "/sitemap.xml",
 ];

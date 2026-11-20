@@ -25,7 +25,11 @@ export const useWebSocket = ({
   const [isConnected, setIsConnected] = useState(false);
   const [isLocalDaemon, setIsLocalDaemon] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
-  
+  // BUG-004 fix: track the server-assigned publicId so the frontend never needs to expose
+  // sessionId to other peers. selfPublicId is what appears in senderId of outgoing broadcasts.
+  const [selfPublicId, setSelfPublicId] = useState<string | null>(null);
+  const selfPublicIdRef = useRef<string | null>(null);
+
   const wsRef = useRef<WebSocket | null>(null);
   const pingIntervalRef = useRef<any>(null);
   const reconnectTimeoutRef = useRef<any>(null);
@@ -135,7 +139,20 @@ export const useWebSocket = ({
         ws.onmessage = (event) => {
           try {
             const envelope: WsEnvelope = JSON.parse(event.data);
-            
+
+            // BUG-004 fix: capture the server-assigned publicId the first time we see
+            // our own ROOM_JOINED. The server includes selfPublicId only in the private
+            // copy sent to the joining client, so this is safe.
+            if (
+              envelope.type === WsEventType.ROOM_JOINED &&
+              (envelope.payload as any)?.selfPublicId &&
+              !selfPublicIdRef.current
+            ) {
+              const pid = (envelope.payload as any).selfPublicId as string;
+              selfPublicIdRef.current = pid;
+              setSelfPublicId(pid);
+            }
+
             if (envelope.type === "ROOM_NUKED") {
               onNukeRef.current();
               closeAll();
@@ -234,7 +251,9 @@ export const useWebSocket = ({
       bc.onmessage = (event) => {
         try {
           const envelope: WsEnvelope = event.data;
-          if (envelope && envelope.senderId !== sessionId) {
+          // BUG-004: filter out our own BC messages using selfPublicId when available
+          const myId = selfPublicIdRef.current || sessionId;
+          if (envelope && envelope.senderId !== myId) {
             onMessageRef.current(envelope);
           }
         } catch (e) {
@@ -245,9 +264,10 @@ export const useWebSocket = ({
       // Announce presence so offline peers / host on local tabs or device detect us immediately
       const announceTimer = setTimeout(() => {
         if (bcRef.current) {
+          const myId = selfPublicIdRef.current || sessionId;
           bcRef.current.postMessage({
             type: "PEER_ANNOUNCE",
-            senderId: sessionId,
+            senderId: myId,
             timestamp: Date.now(),
             payload: {
               identity: identityName,
@@ -266,9 +286,12 @@ export const useWebSocket = ({
   }, [roomCode, sessionId, identityName, avatarUrl]);
 
   const sendMessage = useCallback((type: string, payload: any) => {
+    // BUG-004 fix: use selfPublicId as senderId when available so the server and
+    // other peers only see the opaque publicId, never the private sessionId.
+    const senderId = selfPublicIdRef.current || sessionId;
     const envelope: WsEnvelope = {
       type: type as any,
-      senderId: sessionId,
+      senderId,
       timestamp: Date.now(),
       payload,
     };
@@ -335,5 +358,6 @@ export const useWebSocket = ({
     connectionError,
     sendMessage,
     reconnect: connect,
+    selfPublicId,
   };
 };

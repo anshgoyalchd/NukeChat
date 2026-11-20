@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Shield, Clock, Zap, Shuffle, Plus, ArrowRight, Activity, Loader2, KeyRound, Download } from "lucide-react";
+import { Shield, Clock, Zap, Shuffle, Plus, ArrowRight, ArrowDown, Activity, Loader2, KeyRound, Download, Linkedin, ExternalLink } from "lucide-react";
 import { usePWAInstall } from "../hooks/usePWAInstall";
 
 interface HomeProps {
@@ -30,8 +30,8 @@ export const Home: React.FC<HomeProps> = ({
   const [code, setCode] = useState("");
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    // Allow ONLY numbers (no alphabets, no special characters), max 6 digits
-    const cleaned = e.target.value.replace(/\D/g, "").slice(0, 6);
+    // Accept alphanumeric for new 8-char codes + digits for legacy 6-digit codes
+    const cleaned = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
     setCode(cleaned);
   };
 
@@ -43,14 +43,33 @@ export const Home: React.FC<HomeProps> = ({
 
   const { canInstall, installApp, showIOSTooltip, setShowIOSTooltip, isIOS } = usePWAInstall();
 
+  const scrollToDeveloper = () => {
+    const el = document.getElementById("about-developer");
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
   return (
     <div className="flex flex-col items-center justify-center min-h-[90dvh] px-4 py-8 max-w-4xl mx-auto text-center font-sans select-none animate-fadeIn">
-      {/* Branding Tag & PWA Install Button */}
+      {/* Branding Tag, About Developer & PWA Install Button */}
       <div className="flex flex-wrap items-center justify-center gap-2.5 mb-6">
         <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-brand-peach/40 border border-brand-coral/20 text-brand-coral text-xs font-black uppercase tracking-wider shadow-xxs">
           <span>💥</span>
           <span>NUKE CHAT</span>
         </div>
+
+        {/* Scroll Down to About Developer Button */}
+        <button
+          type="button"
+          onClick={scrollToDeveloper}
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white border border-[#E4E2DD] hover:border-indigo-300 hover:bg-neutral-50/80 text-secondaryText hover:text-primaryText text-xs font-bold transition-all shadow-xxs active:scale-95 cursor-pointer group"
+          title="Scroll down to About Developer"
+        >
+          <span>👨‍💻</span>
+          <span>About Developer</span>
+          <ArrowDown className="w-3 h-3 text-secondaryText group-hover:text-primaryText group-hover:translate-y-0.5 transition-transform" />
+        </button>
 
         {canInstall && (
           <div className="relative">
@@ -136,15 +155,14 @@ export const Home: React.FC<HomeProps> = ({
                   <KeyRound className="w-4 h-4 text-secondaryText/50 absolute left-3.5 pointer-events-none" />
                   <input
                     type="text"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    maxLength={6}
+                    inputMode="text"
+                    maxLength={8}
                     value={code}
                     onChange={handleInputChange}
                     onKeyDown={(e) => {
-                      // Do not let user enter any alphabet or special char, only numbers
+                      // Allow alphanumeric, control keys, and clipboard shortcuts
                       if (
-                        !/[\d]/.test(e.key) &&
+                        !/[A-Za-z0-9]/.test(e.key) &&
                         !["Backspace", "Tab", "Enter", "ArrowLeft", "ArrowRight", "Delete"].includes(e.key) &&
                         !e.ctrlKey &&
                         !e.metaKey
@@ -152,7 +170,7 @@ export const Home: React.FC<HomeProps> = ({
                         e.preventDefault();
                       }
                     }}
-                    placeholder="e.g. 849201"
+                    placeholder="e.g. AB3D7K9M"
                     disabled={isJoining}
                     aria-label="Room Code"
                     className="w-full pl-10 pr-3 py-2.5 border-2 border-[#E4E2DD] focus:border-indigo-500 rounded-2xl text-left text-sm font-bold tracking-wider outline-none bg-[#EEF2F6]/50 focus:bg-surface transition-all placeholder:normal-case placeholder:font-medium placeholder:tracking-normal placeholder:text-secondaryText/40"
@@ -311,13 +329,121 @@ export const Home: React.FC<HomeProps> = ({
         </div>
       </div>
 
-      {/* Legal Footer */}
-      <footer className="mt-8 text-[10px] text-secondaryText/60 flex items-center justify-center gap-3">
-        <a href="#/blog" className="hover:text-primaryText underline transition-colors">Blog</a>
+      {/* About the Developer Card */}
+      <div id="about-developer" className="w-full max-w-3xl mt-12 border-t border-[#E4E2DD]/85 pt-10 text-left scroll-mt-8">
+        <h3 className="text-sm font-black uppercase tracking-widest text-primaryText mb-6 text-center">About The Developer</h3>
+        <div className="bg-surface border border-[#E4E2DD] rounded-3xl p-6 sm:p-8 shadow-sm relative overflow-hidden transition-all duration-300 hover:shadow-md">
+          {/* Subtle decorative background gradient */}
+          <div className="absolute -top-16 -right-16 w-56 h-56 bg-gradient-to-br from-indigo-500/8 via-brand-coral/8 to-emerald-500/8 rounded-full blur-3xl pointer-events-none" />
+
+          <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5 sm:gap-6 relative z-10">
+            {/* Developer Photo */}
+            <div className="shrink-0">
+              <img
+                src="/ansh-goyal.jpg"
+                alt="Ansh Goyal - Developer of Nuke Chat"
+                className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl object-cover object-top border-2 border-white shadow-md ring-1 ring-[#E4E2DD]"
+                loading="lazy"
+              />
+            </div>
+
+            {/* Developer Bio & Details */}
+            <div className="flex-1 text-center sm:text-left min-w-0">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
+                <div>
+                  <h4 className="text-base sm:text-lg font-black text-primaryText tracking-tight">
+                    Ansh Goyal
+                  </h4>
+                  <p className="text-xs text-secondaryText font-medium mt-0.5">
+                    Engineering cool things · Chandigarh, India
+                  </p>
+                </div>
+
+                {/* LinkedIn Connect Button */}
+                <a
+                  href="https://www.linkedin.com/in/anshgoyalchd/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0A66C2] hover:bg-[#084e96] text-white text-xs font-semibold transition-all shadow-xs active:scale-95 shrink-0 self-center sm:self-auto"
+                >
+                  <Linkedin className="w-3.5 h-3.5 fill-current" />
+                  <span>Connect on LinkedIn</span>
+                  <ExternalLink className="w-3 h-3 opacity-75" />
+                </a>
+              </div>
+
+              <div className="space-y-2 text-xs text-secondaryText leading-relaxed">
+                <p>
+                  Hey, I'm Ansh. I built <strong>Nuke Chat</strong> because sharing a file or sending a quick message shouldn't require creating an account, installing apps, or letting servers store your private conversations.
+                </p>
+                <p>
+                  Everything runs directly in your browser. Chats are encrypted on your device with <strong>AES-256-GCM</strong>, and when you're on the same Wi-Fi, data streams peer-to-peer via <strong>WebRTC</strong> without using external internet bandwidth. The moment a room expires or someone nukes it, all data is permanently wiped with zero logs left behind.
+                </p>
+              </div>
+
+              {/* Engineering Highlights */}
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-1.5 pt-3.5 border-t border-[#E4E2DD]/60 mt-3.5">
+                <span className="text-[10px] font-semibold px-2.5 py-1 rounded-lg bg-background border border-[#E4E2DD] text-primaryText flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />
+                  WebRTC P2P (LAN Direct)
+                </span>
+                <span className="text-[10px] font-semibold px-2.5 py-1 rounded-lg bg-background border border-[#E4E2DD] text-primaryText flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 inline-block" />
+                  Client-Side AES-256-GCM
+                </span>
+                <span className="text-[10px] font-semibold px-2.5 py-1 rounded-lg bg-background border border-[#E4E2DD] text-primaryText flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-orange-500 inline-block" />
+                  Cloudflare Workers &amp; DO
+                </span>
+                <span className="text-[10px] font-semibold px-2.5 py-1 rounded-lg bg-background border border-[#E4E2DD] text-primaryText flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-sky-500 inline-block" />
+                  Zero Server Database Logs
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Legal Footer with Creator attribution */}
+      <footer className="mt-10 mb-4 text-[11px] text-secondaryText/70 flex flex-wrap items-center justify-center gap-3">
+        <span>Built with care by <a href="https://www.linkedin.com/in/anshgoyalchd/" target="_blank" rel="noopener noreferrer" className="font-semibold text-primaryText hover:text-indigo-600 transition-colors underline">Ansh Goyal</a></span>
         <span className="w-1 h-1 rounded-full bg-secondaryText/45" />
-        <a href="#/privacy" className="hover:text-primaryText underline transition-colors">Privacy Policy</a>
+        <a
+          href="/blog"
+          onClick={(e) => {
+            e.preventDefault();
+            window.history.pushState(null, "", "/blog");
+            window.dispatchEvent(new Event("popstate"));
+          }}
+          className="hover:text-primaryText underline transition-colors"
+        >
+          Blog
+        </a>
         <span className="w-1 h-1 rounded-full bg-secondaryText/45" />
-        <a href="#/terms" className="hover:text-primaryText underline transition-colors">Terms of Service</a>
+        <a
+          href="/privacy"
+          onClick={(e) => {
+            e.preventDefault();
+            window.history.pushState(null, "", "/privacy");
+            window.dispatchEvent(new Event("popstate"));
+          }}
+          className="hover:text-primaryText underline transition-colors"
+        >
+          Privacy Policy
+        </a>
+        <span className="w-1 h-1 rounded-full bg-secondaryText/45" />
+        <a
+          href="/terms"
+          onClick={(e) => {
+            e.preventDefault();
+            window.history.pushState(null, "", "/terms");
+            window.dispatchEvent(new Event("popstate"));
+          }}
+          className="hover:text-primaryText underline transition-colors"
+        >
+          Terms of Service
+        </a>
       </footer>
     </div>
   );

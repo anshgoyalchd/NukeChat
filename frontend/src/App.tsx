@@ -63,16 +63,58 @@ export default function App() {
   // Matchmaking poll handle
   const [matchmakeInterval, setMatchmakeInterval] = useState<any>(null);
 
-  // Hash Routing parameters
-  const [currentHash, setCurrentHash] = useState(window.location.hash);
+  // PERF-003 fix: clear matchmaking interval whenever screen changes away from MATCHMAKING,
+  // preventing interval leak when the user navigates without pressing Cancel.
+  useEffect(() => {
+    if (screen !== "MATCHMAKING" && matchmakeInterval) {
+      clearInterval(matchmakeInterval);
+      setMatchmakeInterval(null);
+    }
+  }, [screen]);
+
+  // Also clear on component unmount
+  useEffect(() => {
+    return () => {
+      if (matchmakeInterval) clearInterval(matchmakeInterval);
+    };
+  }, [matchmakeInterval]);
+
+  // Routing parameters (supports clean pathname /blog, /privacy etc. as well as legacy hash #/blog)
+  const getNormalizedRoute = () => {
+    const path = window.location.pathname.replace(/\/+$/, "");
+    const hash = window.location.hash;
+    if (hash.startsWith("#/")) {
+      return hash;
+    }
+    if (path && path !== "") {
+      return `#${path}`;
+    }
+    return hash || "";
+  };
+
+  const [currentHash, setCurrentHash] = useState(getNormalizedRoute);
 
   useEffect(() => {
-    const handleHashChange = () => {
-      setCurrentHash(window.location.hash);
+    const handleNavigationChange = () => {
+      setCurrentHash(getNormalizedRoute());
     };
-    window.addEventListener("hashchange", handleHashChange);
-    return () => window.removeEventListener("hashchange", handleHashChange);
+    window.addEventListener("hashchange", handleNavigationChange);
+    window.addEventListener("popstate", handleNavigationChange);
+    return () => {
+      window.removeEventListener("hashchange", handleNavigationChange);
+      window.removeEventListener("popstate", handleNavigationChange);
+    };
   }, []);
+
+  const handleNavigateHome = () => {
+    if (window.location.hash) {
+      window.location.hash = "";
+    }
+    if (window.location.pathname !== "/") {
+      window.history.pushState(null, "", "/");
+    }
+    setCurrentHash("");
+  };
 
   // 1. Initial configuration on application startup
   useEffect(() => {
@@ -354,7 +396,10 @@ export default function App() {
         if (params.type === "meet") {
           // Cloud failed or offline: seamless offline meet creation
           console.log("[App] Cloud create returned non-200 for meet, triggering offline fallback.");
-          const offlineCode = Math.floor(100000 + Math.random() * 900000).toString();
+          // BUG-008 fix: use crypto-random bytes for offline room codes
+          const offlineBytes = crypto.getRandomValues(new Uint8Array(4));
+          const offlineNum = 100000 + (((offlineBytes[0] << 16) | (offlineBytes[1] << 8) | offlineBytes[2]) % 900000);
+          const offlineCode = offlineNum.toString();
           const offlineHostKey = safeRandomUUID();
           setRoomCode(offlineCode);
           setRoomType("meet");
@@ -378,7 +423,10 @@ export default function App() {
       // 100% Offline fallback for Local Meet:
       if (params.type === "meet") {
         console.log("[App] Offline meet creation triggered without internet.");
-        const offlineCode = Math.floor(100000 + Math.random() * 900000).toString();
+        // BUG-008 fix: crypto-random offline code
+        const offlineBytes = crypto.getRandomValues(new Uint8Array(4));
+        const offlineNum = 100000 + (((offlineBytes[0] << 16) | (offlineBytes[1] << 8) | offlineBytes[2]) % 900000);
+        const offlineCode = offlineNum.toString();
         const offlineHostKey = safeRandomUUID();
         setRoomCode(offlineCode);
         setRoomType("meet");
@@ -440,9 +488,15 @@ export default function App() {
     setErrorMessage(null);
     setOfflineCandidateCode(null);
 
-    const cleanCode = code.trim().replace(/\D/g, "");
-    if (!cleanCode || cleanCode.length !== 6) {
-      setErrorMessage("Please enter a valid 6-digit room code.");
+    // Accept new 8-char alphanumeric codes AND legacy 6-digit numeric codes
+    const stripped = code.trim().toUpperCase();
+    const isAlphanumeric8 = /^[A-Z0-9]{8}$/.test(stripped);
+    const numericOnly = stripped.replace(/\D/g, "");
+    const isNumeric6 = numericOnly.length === 6;
+    const cleanCode = isAlphanumeric8 ? stripped : (isNumeric6 ? numericOnly : "");
+
+    if (!cleanCode) {
+      setErrorMessage("Please enter a valid room code (6-digit or 8-character).");
       setIsActionPending(false);
       return;
     }
@@ -613,18 +667,14 @@ export default function App() {
         <main className="flex-grow flex flex-col">
           <LegalPage
             type={currentHash === "#/privacy" ? "privacy" : "terms"}
-            onBack={() => {
-              window.location.hash = "";
-            }}
+            onBack={handleNavigateHome}
           />
         </main>
       ) : currentHash.startsWith("#/blog") ? (
         <main className="flex-grow flex flex-col">
           <BlogPage
             currentHash={currentHash}
-            onBack={() => {
-              window.location.hash = "";
-            }}
+            onBack={handleNavigateHome}
           />
         </main>
       ) : (

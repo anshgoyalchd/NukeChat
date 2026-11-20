@@ -44,7 +44,6 @@ export function usePWAInstall() {
     const handleAppInstalled = () => {
       setIsInstalled(true);
       setDeferredPrompt(null);
-      console.log("[PWA] App successfully installed!");
     };
 
     window.addEventListener("appinstalled", handleAppInstalled);

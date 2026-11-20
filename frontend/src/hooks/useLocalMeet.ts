@@ -14,6 +14,7 @@ export type StreamHealth = "idle" | "live" | "buffering" | "interrupted" | "ende
 interface UseLocalMeetProps {
   roomCode?: string;
   sessionId: string;
+  selfPublicId?: string;
   hostId: string;
   sendMessage: (type: string, payload: any) => void;
   iceServers?: RTCIceServer[];
@@ -30,6 +31,7 @@ interface UseLocalMeetProps {
 export const useLocalMeet = ({
   roomCode = "meet",
   sessionId,
+  selfPublicId,
   hostId,
   sendMessage,
   iceServers = DEFAULT_ICE_SERVERS,
@@ -42,7 +44,8 @@ export const useLocalMeet = ({
   backendUrl = import.meta.env.VITE_BACKEND_URL || "https://nuke-chat-backend.ansh-goyalchd.workers.dev",
   onWanRestored,
 }: UseLocalMeetProps) => {
-  const isHost = sessionId === hostId;
+  // BUG-004: isHost comparison must work with both publicId and fallback sessionId
+  const isHost = hostId === (selfPublicId || sessionId) || sessionId === hostId;
   const onWanRestoredRef = useRef(onWanRestored);
   useEffect(() => {
     onWanRestoredRef.current = onWanRestored;

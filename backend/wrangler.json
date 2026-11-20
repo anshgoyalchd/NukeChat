@@ -29,8 +29,6 @@
   "vars": {
     "MAX_ROOM_CAPACITY_TIMED": "50",
     "MAX_ROOM_CAPACITY_P2P": "12",
-    "NUM_MATCHMAKING_SHARDS": "3",
-    "METERED_API_KEY": "dmh50IXuK-0n5-P_X6qHnfpghxMfSEdeCAQj3LZQtEP9AFpJ",
-    "METERED_APP_NAME": "nuke-chat"
+    "NUM_MATCHMAKING_SHARDS": "3"
   }
 }

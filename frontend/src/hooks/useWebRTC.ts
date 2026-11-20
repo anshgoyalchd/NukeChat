@@ -25,6 +25,7 @@ export interface P2PTextMessage {
 
 interface UseWebRTCProps {
   sessionId: string;
+  selfPublicId?: string;
   roomCode: string;
   sendMessage: (type: string, payload: any) => void;
   onTextReceived: (msg: P2PTextMessage) => void;
@@ -54,6 +55,7 @@ interface HostedFileItem {
 
 export const useWebRTC = ({
   sessionId,
+  selfPublicId,
   roomCode,
   sendMessage,
   onTextReceived,
@@ -64,6 +66,13 @@ export const useWebRTC = ({
 }: UseWebRTCProps) => {
   const [activePeers, setActivePeers] = useState<Record<string, { identity: string; avatar: string; state: string }>>({});
   const [fileProgress, setFileProgress] = useState<Record<string, { name: string; progress: number; total: number; isSending: boolean }>>({});
+
+  // BUG-004: use selfPublicId as local peer identity when available; fall back to sessionId
+  const selfPublicIdRef = useRef<string | null>(selfPublicId || null);
+  useEffect(() => {
+    if (selfPublicId) selfPublicIdRef.current = selfPublicId;
+  }, [selfPublicId]);
+  const myPeerId = () => selfPublicIdRef.current || sessionId;
 
   const peersRef = useRef<Record<string, PeerConnectionItem>>({});
   const iceServersRef = useRef<RTCIceServer[]>(iceServers);
@@ -205,7 +214,7 @@ export const useWebRTC = ({
         // If connection failed or disconnected, trigger automatic recovery
         if ((ice === "failed" || ice === "disconnected") && peersRef.current[remoteId].dc?.readyState !== "open") {
           console.warn(`[P2P] Connection with ${remoteId} is ${ice}. Initiating recovery...`);
-          const isInitiator = sessionId > remoteId;
+          const isInitiator = myPeerId() > remoteId;
           if (isInitiator) {
             setTimeout(() => {
               if (peersRef.current[remoteId] && peersRef.current[remoteId].dc?.readyState !== "open") {
@@ -276,7 +285,7 @@ export const useWebRTC = ({
           size: h.size,
           mimeType: h.mimeType,
           totalChunks: h.totalChunks,
-          senderId: sessionId,
+          senderId: myPeerId(),
           timestamp: h.timestamp,
         }));
 
@@ -493,7 +502,7 @@ export const useWebRTC = ({
       try {
         const isCollision = item.pc.signalingState !== "stable";
         if (isCollision) {
-          const isPolite = sessionId < senderId;
+          const isPolite = myPeerId() < senderId;
           if (!isPolite) {
             console.warn(`[P2P] Glare detected, ignoring offer from ${senderId} as impolite peer`);
             return;
@@ -738,7 +747,7 @@ export const useWebRTC = ({
     const now = Date.now();
     const msgObj: P2PTextMessage = {
       messageId,
-      senderId: sessionId,
+      senderId: myPeerId(),
       senderName,
       avatar,
       text,

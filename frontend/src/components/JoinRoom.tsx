@@ -27,8 +27,9 @@ export const JoinRoom: React.FC<JoinRoomProps> = ({
   const [showAdvancedLan, setShowAdvancedLan] = useState(false);
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    // Allow ONLY numbers (no alphabets, no special characters), max 6 digits
-    const val = e.target.value.replace(/\D/g, "").slice(0, 6);
+    // Accept alphanumeric characters for new 8-char codes + digits for legacy 6-digit codes.
+    // Uppercase, strip invalid chars, limit to 8 chars.
+    const val = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
     setCode(val);
   };
 
@@ -36,7 +37,13 @@ export const JoinRoom: React.FC<JoinRoomProps> = ({
     e.preventDefault();
     if (!code.trim()) return;
     if (hostIp.trim() && typeof localStorage !== "undefined") {
-      localStorage.setItem("nukechat_custom_host_ip", hostIp.trim());
+      // SEC-005 fix: validate host IP before persisting to localStorage
+      const ip = hostIp.trim();
+      const isValidIp = /^(\d{1,3}\.){3}\d{1,3}$/.test(ip);
+      const isLocalNetwork = ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.");
+      if (isValidIp && isLocalNetwork) {
+        localStorage.setItem("nukechat_custom_host_ip", ip);
+      }
     }
     onJoinRoom(code.trim());
   };
@@ -65,15 +72,14 @@ export const JoinRoom: React.FC<JoinRoomProps> = ({
             </label>
             <input
               type="text"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              maxLength={6}
+              inputMode="text"
+              maxLength={8}
               value={code}
               onChange={handleInputChange}
               onKeyDown={(e) => {
-                // Do not let user enter any alphabet or special char, only numbers
+                // Allow alphanumeric, control keys, and clipboard shortcuts
                 if (
-                  !/[\d]/.test(e.key) &&
+                  !/[A-Za-z0-9]/.test(e.key) &&
                   !["Backspace", "Tab", "Enter", "ArrowLeft", "ArrowRight", "Delete"].includes(e.key) &&
                   !e.ctrlKey &&
                   !e.metaKey
@@ -81,7 +87,7 @@ export const JoinRoom: React.FC<JoinRoomProps> = ({
                   e.preventDefault();
                 }
               }}
-              placeholder="E.G. 849201"
+              placeholder="E.G. AB3D7K9M"
               required
               disabled={isJoining}
               autoFocus
