@@ -16,16 +16,17 @@ console.log(`[generate-sitemap] Found ${slugs.length} blog post slugs.`);
 
 const today = new Date().toISOString().split('T')[0];
 
+// In Cloudflare Pages, directories are served canonical with trailing slash (200 OK without 308 redirect)
 const urls = [
   { loc: 'https://nuke-chat.pages.dev/', priority: '1.0', changefreq: 'daily' },
-  { loc: 'https://nuke-chat.pages.dev/blog', priority: '0.9', changefreq: 'weekly' },
+  { loc: 'https://nuke-chat.pages.dev/blog/', priority: '0.9', changefreq: 'weekly' },
   ...slugs.map(s => ({
-    loc: `https://nuke-chat.pages.dev/blog/${s}`,
+    loc: `https://nuke-chat.pages.dev/blog/${s}/`,
     priority: '0.8',
     changefreq: 'monthly'
   })),
-  { loc: 'https://nuke-chat.pages.dev/privacy', priority: '0.4', changefreq: 'monthly' },
-  { loc: 'https://nuke-chat.pages.dev/terms', priority: '0.4', changefreq: 'monthly' }
+  { loc: 'https://nuke-chat.pages.dev/privacy/', priority: '0.4', changefreq: 'monthly' },
+  { loc: 'https://nuke-chat.pages.dev/terms/', priority: '0.4', changefreq: 'monthly' }
 ];
 
 const xml = `<?xml version="1.0" encoding="UTF-8"?>

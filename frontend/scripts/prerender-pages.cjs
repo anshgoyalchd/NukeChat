@@ -111,7 +111,7 @@ const blogIndexBody = `
 const blogIndexHtml = replaceMeta(template, {
   title: 'Blog & Resources | Nuke Chat',
   description: 'Nuke Chat Technical Blog: Privacy guidelines, developer walkthroughs, and in-depth articles on P2P cryptography, WebRTC DataChannels, and serverless technology.',
-  canonical: 'https://nuke-chat.pages.dev/blog',
+  canonical: 'https://nuke-chat.pages.dev/blog/',
   ogType: 'website',
   bodyContent: blogIndexBody
 });
@@ -140,7 +140,7 @@ BLOG_POSTS.forEach(p => {
   const articleBody = `
     <article style="max-width: 760px; margin: 0 auto; padding: 40px 20px; font-family: Inter, system-ui, sans-serif;">
       <nav style="margin-bottom: 24px;">
-        <a href="/blog" style="font-size: 12px; font-weight: 700; color: #6366f1; text-decoration: none; text-transform: uppercase;">← Back to Blog</a>
+        <a href="/blog/" style="font-size: 12px; font-weight: 700; color: #6366f1; text-decoration: none; text-transform: uppercase;">← Back to Blog</a>
       </nav>
       <header style="border-bottom: 1px solid #e2e8f0; padding-bottom: 24px; margin-bottom: 32px;">
         <span style="display: inline-block; font-size: 11px; font-weight: 800; text-transform: uppercase; color: #6366f1; background: #eef2ff; padding: 4px 10px; border-radius: 6px; margin-bottom: 12px;">${escapeHtml(p.category)}</span>
@@ -156,6 +156,8 @@ BLOG_POSTS.forEach(p => {
       </footer>
     </article>
   `;
+
+  const articleCanonical = `https://nuke-chat.pages.dev/blog/${p.slug}/`;
 
   const articleJsonLd = {
     "@context": "https://schema.org",
@@ -176,14 +178,14 @@ BLOG_POSTS.forEach(p => {
     },
     "mainEntityOfPage": {
       "@type": "WebPage",
-      "@id": `https://nuke-chat.pages.dev/blog/${p.slug}`
+      "@id": articleCanonical
     }
   };
 
   const articleHtml = replaceMeta(template, {
     title: `${p.title} | Nuke Chat Blog`,
     description: p.description,
-    canonical: `https://nuke-chat.pages.dev/blog/${p.slug}`,
+    canonical: articleCanonical,
     ogType: 'article',
     jsonLd: articleJsonLd,
     bodyContent: articleBody
@@ -204,7 +206,7 @@ const privacyBody = `
 const privacyHtml = replaceMeta(template, {
   title: 'Privacy Policy | Nuke Chat',
   description: 'Read Nuke Chat zero-knowledge privacy policy. We do not collect, request, or store any personal data, IP addresses, or message logs.',
-  canonical: 'https://nuke-chat.pages.dev/privacy',
+  canonical: 'https://nuke-chat.pages.dev/privacy/',
   ogType: 'website',
   bodyContent: privacyBody
 });
@@ -221,7 +223,7 @@ const termsBody = `
 const termsHtml = replaceMeta(template, {
   title: 'Terms of Service | Nuke Chat',
   description: 'Read Nuke Chat terms of service. Ephemeral, self-destructing rooms with client-side encryption and zero database retention.',
-  canonical: 'https://nuke-chat.pages.dev/terms',
+  canonical: 'https://nuke-chat.pages.dev/terms/',
   ogType: 'website',
   bodyContent: termsBody
 });

@@ -22,4 +22,3 @@ User-agent: CCBot
 Allow: /
 
 Sitemap: https://nuke-chat.pages.dev/sitemap.xml
-llms-txt: https://nuke-chat.pages.dev/llms.txt

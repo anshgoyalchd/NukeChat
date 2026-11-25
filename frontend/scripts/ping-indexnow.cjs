@@ -15,10 +15,10 @@ while ((match = slugRegex.exec(postsContent)) !== null) {
 
 const cleanUrls = [
   'https://nuke-chat.pages.dev/',
-  'https://nuke-chat.pages.dev/blog',
-  'https://nuke-chat.pages.dev/privacy',
-  'https://nuke-chat.pages.dev/terms',
-  ...slugs.map(s => `https://nuke-chat.pages.dev/blog/${s}`)
+  'https://nuke-chat.pages.dev/blog/',
+  'https://nuke-chat.pages.dev/privacy/',
+  'https://nuke-chat.pages.dev/terms/',
+  ...slugs.map(s => `https://nuke-chat.pages.dev/blog/${s}/`)
 ];
 
 const data = JSON.stringify({
