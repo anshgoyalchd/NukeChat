@@ -4,6 +4,8 @@ Use the [Worker](https://nuke-chat-backend.ansh-goyalchd.workers.dev) or `http:/
 
 ## HTTP routes
 
+The Pages site also accepts same-origin `/api/*` requests through a [Pages Function](../frontend/functions/api/[[path]].js) bound to the room Worker. WebSocket clients connect directly to the Worker.
+
 | Method and path | Request | Success |
 | --- | --- | --- |
 | GET /api/ping | No body | 200 with `ok` and millisecond `timestamp` |

@@ -8,7 +8,7 @@ Use Node 24 and the Wrangler version installed by `npm ci`. Run the [regression 
 
 - [backend/wrangler.json](../backend/wrangler.json) sets the Worker name, compatibility flags, room capacities and shard count. Keep both Durable Object bindings and the existing v1 SQLite migration. Add a new migration tag for future class changes. Test additive schema upgrades against older rooms before deployment.
 - For a local TURN provider, copy [backend/.dev.vars.example](../backend/.dev.vars.example) to `backend/.dev.vars`. Production uses `npx wrangler secret put METERED_API_KEY` and `npx wrangler secret put METERED_APP_NAME` from `backend`. Keep provider values out of Git and the frontend.
-- The Pages build uses the public `VITE_BACKEND_URL` or the production Worker default for non-local hosts. Check local overrides before building. [The proxy rules](../frontend/public/_redirects) and Worker CORS allowlist must match any domain change.
+- The Pages build uses the public `VITE_BACKEND_URL` or the production Worker default for non-local hosts. Check local overrides before building. The Pages ROOM_API service binding must match the Worker name. Publish from the frontend directory so Wrangler includes the API function. Verify that /api/ping returns JSON on both origins. Keep the Worker CORS allowlist in sync with the Pages hostname.
 
 ## Publish
 

@@ -3,7 +3,7 @@
 ## From invite to live room
 
 1. [main.tsx](../frontend/src/main.tsx) mounts the React client. [App.tsx](../frontend/src/App.tsx) handles invites, identity and the active room. Cooperating tabs serialize entry with Web Locks where available and observe storage events.
-2. [The Worker](../backend/src/index.ts) uses Hono to validate the request, normalize the code and select a Durable Object. HTTP checks report eligibility. The object checks capacity again during WebSocket admission.
+2. The client uses the Worker origin directly. Same-origin HTTP callers can also use the Pages function under `frontend/functions/api`, which passes the original request through a Worker service binding. [The Worker](../backend/src/index.ts) uses Hono to validate the request, normalize the code and select a Durable Object. HTTP checks report eligibility. The object checks capacity again during WebSocket admission.
 3. [ActiveRoom](../frontend/src/components/ActiveRoom.tsx) connects [the socket](../frontend/src/hooks/useWebSocket.ts) and routes messages to the selected UI. Each tab has a private session identifier. The server assigns public participant IDs. A replacement connection gets a new generation so delayed events from its predecessor cannot remove it. The creator supplies a separate host key.
 4. Deadlines and votes end the room. A participant can reconnect during a 10-second grace period. An empty room can persist for another five minutes within the original deadline. A strict majority removes live room tables and closes sockets. See [cleanup boundaries](../SECURITY.md).
 

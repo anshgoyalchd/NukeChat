@@ -6,7 +6,7 @@
     "build": "npm run build --workspace frontend && npm run offline:build",
     "offline:start": "node offline-meet/server/host-daemon.cjs",
     "offline:build": "npm run build --prefix offline-meet/client",
-    "test": "npm test --workspaces && node --test offline-meet/server/host-daemon.test.cjs scripts/service-worker.test.cjs scripts/simulator.test.cjs",
+    "test": "npm test --workspaces && node --test offline-meet/server/host-daemon.test.cjs scripts/service-worker.test.cjs scripts/simulator.test.cjs scripts/pages.test.cjs",
     "test:worker": "node scripts/classroom-audit.cjs",
     "test:browser": "node scripts/browser-audit.cjs",
     "check:docs": "node scripts/check-docs.cjs",

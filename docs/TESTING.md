@@ -4,7 +4,7 @@ Use Node 24, run `npm ci` at the root and install Chrome. The tests use syntheti
 
 | Command | What it runs |
 |---|---|
-| `npm test` | Vitest backend and frontend suites followed by Node tests for the LAN daemon, service worker and simulator. SQLite tests use Node's built-in SQLite module. |
+| `npm test` | Vitest backend and frontend suites followed by Node tests for the LAN daemon, service worker, Pages binding and simulator. SQLite tests use Node's built-in SQLite module. |
 | `npm run typecheck` | TypeScript checks for the Worker, main web app and standalone Meet client. |
 | `npm run test:worker` | Disposable Miniflare Worker on loopback. One presenter and 50 students join a Meet through HTTP and WebSocket, then reconnect together, exchange messages and vote. No existing server required. |
 | `npm run test:browser` | Puppeteer with isolated Chrome contexts, synthetic camera, loopback Worker and in-memory Vite build on port 4173. Set `CHROME_PATH` if Chrome is outside the default Windows location. |
