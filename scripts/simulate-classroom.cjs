@@ -1,11 +1,11 @@
 /**
- * NukeChat - 50-Person Classroom & P2P Load Testing Simulator
+ * NukeChat - Classroom WebSocket simulation (no media or real WebRTC negotiation)
  * 
  * Features:
  * - Simulates 50 (or custom N) concurrent attendees/students connecting via WebSocket
  * - Handles authentication, join deduplication, heartbeats, and room sync
  * - Interactive classroom events: hand raising, Q&A chat messages, disconnect/reconnect simulation
- * - Built-in Local Control Dashboard at http://localhost:4040
+ * - Built-in Local Control Dashboard at http://127.0.0.1:4040
  * - Real-time statistics, event logs, and programmatic JSON API (/api/status)
  * 
  * Usage:
@@ -18,15 +18,19 @@ const http = require("http");
 const crypto = require("crypto");
 
 // Configuration
-const BACKEND_URL = process.env.BACKEND_URL || "https://nuke-chat-backend.ansh-goyalchd.workers.dev";
+const BACKEND_URL = new URL(process.env.BACKEND_URL || "http://127.0.0.1:8787").origin;
+const FRONTEND_URL = new URL(process.env.FRONTEND_URL || "http://127.0.0.1:5173").origin;
 const WS_BASE_URL = BACKEND_URL.replace(/^http/, "ws");
 const DASHBOARD_PORT = parseInt(process.env.PORT || "4040", 10);
 
 // CLI Arguments
 const args = process.argv.slice(2);
-let targetRoomCode = args.find((a) => !a.startsWith("--")) || "";
+const targetRoomCode = (args.find((a) => !a.startsWith("--")) || "").trim().toUpperCase();
+const validCode = code => typeof code === "string" && /^[A-Z0-9-]{4,13}$/.test(code);
+if (targetRoomCode && !validCode(targetRoomCode)) throw new Error("Invalid room code");
 const countArg = args.find((a) => a.startsWith("--count="));
-const TOTAL_BOTS = countArg ? parseInt(countArg.split("=")[1], 10) : 50;
+const TOTAL_BOTS = countArg ? Number(countArg.slice("--count=".length)) : 50;
+if (!Number.isSafeInteger(TOTAL_BOTS) || TOTAL_BOTS < 1) throw new Error("Invalid attendee count");
 
 // Student Names Pool
 const FIRST_NAMES = [
@@ -103,30 +107,18 @@ async function ensureRoom() {
   }
 
   log(`No room code provided. Auto-creating a fresh Classroom room on ${BACKEND_URL}...`);
-  try {
-    const res = await fetch(`${BACKEND_URL}/api/room/create`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        type: "meet",
-        visibility: "private",
-        expiresInMinutes: 120,
-      }),
-    });
-    const data = await res.json();
-    if (data.success && data.roomCode) {
-      state.roomCode = data.roomCode;
-      state.hostKey = data.hostKey || "";
-      log(`Created Classroom room: ${state.roomCode}`);
-      const hostUrl = `https://nuke-chat.pages.dev/#/join/${state.roomCode}${state.hostKey ? `?hostKey=${state.hostKey}` : ""}`;
-      log(`Join URL for Host: ${hostUrl}`);
-    } else {
-      throw new Error(data.error || "Failed to create room");
-    }
-  } catch (err) {
-    log(`Error creating room: ${err.message}. Defaulting to 109304`, "error");
-    state.roomCode = "109304";
+  const res = await fetch(`${BACKEND_URL}/api/room/create`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type: "meet", visibility: "private", expiresInMinutes: 120 }),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.success || !validCode(data.roomCode)) {
+    throw new Error("Cannot create a classroom. Check the local backend or BACKEND_URL.");
   }
+  state.roomCode = data.roomCode;
+  state.hostKey = data.hostKey || "";
+  log(`Created Classroom room: ${state.roomCode}`);
 }
 
 // 2. Connect a single Simulated Student
@@ -145,40 +137,46 @@ function spawnBot(index) {
     ws: null,
     isConnected: false,
     handRaised: false,
-    pingMs: 0,
+    pingMs: null,
     connect() {
+      if (bot.ws) return;
       const wsUrl = `${WS_BASE_URL}/ws/room/${state.roomCode}?sessionId=${id}&identity=${encodeURIComponent(name)}&avatar=${encodeURIComponent(avatar)}`;
       try {
         const ws = new WebSocket(wsUrl);
         bot.ws = ws;
 
         ws.onopen = () => {
+          if (bot.ws !== ws) return;
           bot.isConnected = true;
           state.connectedCount = state.bots.filter((b) => b.isConnected).length;
           log(`[Bot #${bot.index}] ${name} joined room ${state.roomCode}`, "success");
 
           // Start Heartbeat interval
           bot.heartbeatInterval = setInterval(() => {
-            if (ws.readyState === WebSocket.OPEN) {
-              const start = Date.now();
-              ws.send(JSON.stringify({ type: "HEARTBEAT", senderId: id, timestamp: start, payload: {} }));
-              bot.pingMs = Date.now() - start;
+            if (bot.ws === ws && ws.readyState === WebSocket.OPEN) {
+              bot.pingMs = null;
+              bot.pingStarted = performance.now();
+              ws.send(JSON.stringify({ type: "HEARTBEAT", senderId: id, timestamp: Date.now(), payload: {} }));
             }
           }, 15000);
         };
 
         ws.onmessage = (event) => {
+          if (bot.ws !== ws) return;
           try {
             const envelope = JSON.parse(event.data);
-            if (envelope.type === "ROOM_JOINED") {
+            if (envelope.type === "PONG" && bot.pingStarted != null) {
+              bot.pingMs = Math.round(performance.now() - bot.pingStarted);
+              bot.pingStarted = null;
+            } else if (envelope.type === "ROOM_JOINED") {
               if (envelope.payload?.hostId) {
                 state.hostId = envelope.payload.hostId;
               }
             } else if (envelope.type === "SIGNAL") {
-              // Respond to WebRTC offer if Host is initiating stream
+              // A synthetic signaling response exercises the route only, never media.
               const signal = envelope.payload?.signal;
               if (signal?.type === "sdp-offer" && envelope.senderId) {
-                log(`[Bot #${bot.index}] Received broadcast stream offer from Host ${envelope.senderId}. Answering...`);
+                log(`[Bot #${bot.index}] Received an offer. Simulating an SDP answer.`);
                 ws.send(JSON.stringify({
                   type: "SIGNAL",
                   senderId: id,
@@ -199,9 +197,8 @@ function spawnBot(index) {
         };
 
         ws.onclose = () => {
-          bot.isConnected = false;
-          clearInterval(bot.heartbeatInterval);
-          state.connectedCount = state.bots.filter((b) => b.isConnected).length;
+          if (bot.ws !== ws) return;
+          bot.reset();
           log(`[Bot #${bot.index}] ${name} disconnected.`, "warn");
         };
 
@@ -212,18 +209,23 @@ function spawnBot(index) {
         log(`Failed connecting bot #${bot.index}: ${e.message}`, "error");
       }
     },
-    disconnect() {
-      if (bot.ws) {
-        try {
-          bot.ws.close();
-        } catch (e) {}
-        bot.ws = null;
-      }
+    reset() {
+      clearInterval(bot.heartbeatInterval);
+      clearTimeout(bot.handTimer);
+      bot.ws = null;
+      bot.pingMs = bot.pingStarted = null;
+      bot.handRaised = false;
       bot.isConnected = false;
+      state.handsRaisedCount = state.bots.filter(b => b.handRaised).length;
       state.connectedCount = state.bots.filter((b) => b.isConnected).length;
     },
+    disconnect() {
+      const ws = bot.ws;
+      bot.reset();
+      ws?.close();
+    },
     raiseHand() {
-      if (!bot.isConnected || !bot.ws || bot.ws.readyState !== WebSocket.OPEN) return;
+      if (bot.handRaised || !bot.isConnected || !bot.ws || bot.ws.readyState !== WebSocket.OPEN) return;
       bot.handRaised = true;
       state.handsRaisedCount++;
       bot.ws.send(JSON.stringify({
@@ -239,7 +241,7 @@ function spawnBot(index) {
       log(`[Bot #${bot.index}] ✋ ${name} raised their hand!`, "action");
 
       // Auto-lower hand after 25s
-      setTimeout(() => {
+      bot.handTimer = setTimeout(() => {
         bot.handRaised = false;
         state.handsRaisedCount = Math.max(0, state.handsRaisedCount - 1);
       }, 25000);
@@ -280,9 +282,10 @@ function launchAllBots() {
 
 // 4. Automated Classroom Traffic Toggle
 function toggleAutoTraffic(enable) {
+  if (state.autoTraffic === enable) return;
   state.autoTraffic = enable !== undefined ? enable : !state.autoTraffic;
   if (state.autoTraffic) {
-    log("Auto-traffic ENABLED: Students will randomly raise hands and ask questions every 4-8s.");
+    log("Auto-traffic enabled. Students randomly raise hands and ask questions every five seconds.");
     state.autoTrafficInterval = setInterval(() => {
       const connectedBots = state.bots.filter((b) => b.isConnected);
       if (connectedBots.length === 0) return;
@@ -304,7 +307,13 @@ function toggleAutoTraffic(enable) {
 // 5. Local Web Dashboard & Control Center
 function startDashboardServer() {
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+    const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/join") {
+      const host = state.hostKey ? "?hostKey=" + encodeURIComponent(state.hostKey) : "";
+      res.writeHead(302, { Location: `${FRONTEND_URL}/#/join/${state.roomCode}${host}`, "Cache-Control": "no-store" });
+      res.end();
+      return;
+    }
 
     // API: Current Status JSON
     if (url.pathname === "/api/status") {
@@ -334,13 +343,14 @@ function startDashboardServer() {
       const action = url.searchParams.get("type");
       const connected = state.bots.filter((b) => b.isConnected);
 
+      const available = connected.filter(b => !b.handRaised);
       if (action === "raise-hand") {
-        if (connected.length > 0) {
-          const b = connected[Math.floor(Math.random() * connected.length)];
+        if (available.length > 0) {
+          const b = available[Math.floor(Math.random() * available.length)];
           b.raiseHand();
         }
       } else if (action === "raise-5-hands") {
-        const shuffled = [...connected].sort(() => 0.5 - Math.random());
+        const shuffled = [...available].sort(() => 0.5 - Math.random());
         shuffled.slice(0, Math.min(5, shuffled.length)).forEach((b) => b.raiseHand());
       } else if (action === "ask-question") {
         if (connected.length > 0) {
@@ -373,10 +383,25 @@ function startDashboardServer() {
       <head>
         <meta charset="UTF-8">
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>NukeChat - 50-Student Testing Simulator</title>
-        <script src="https://cdn.tailwindcss.com"></script>
+        <title>NukeChat - ${state.totalBots}-Student Testing Simulator</title>
         <style>
-          body { background: #0A0A0B; color: #F3F4F6; font-family: system-ui, -apple-system, sans-serif; }
+          body { background: #0A0A0B; color: #F3F4F6; font-family: system-ui, -apple-system, sans-serif; margin: 2rem auto; max-width: 72rem; padding: 1rem; }
+          .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; }
+          .flex { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; }
+          .flex-col { flex-direction: column; align-items: stretch; }
+          .justify-between { justify-content: space-between; }
+          .grid > div, button, a { padding: 1rem; background: #1c1c1f; border: 1px solid #333; border-radius: 1rem; }
+          button, a { color: #c7d2fe; cursor: pointer; text-decoration:none; }
+          button:hover, a:hover { background: #343458; }
+          .text-amber-400, .text-amber-300 { color: #fbbf24; }
+          .text-emerald-400 { color: #34d399; }
+          .text-neutral-500, .text-neutral-600 { color: #a1a1aa; }
+          .text-xs { font-size: .85rem; }
+          .text-2xl { font-size: 1.5rem; font-weight: 700; }
+          .grid, .mb-3 { margin: 1rem 0; }
+          .overflow-y-auto { max-height: 26rem; overflow-y: auto; }
+          #log-container > div, #roster-container > div { padding: .4rem; }
+          @media(min-width: 54rem) { .lg\\:col-span-2 { grid-column: span 2; } }
         </style>
       </head>
       <body class="p-4 md:p-8 max-w-6xl mx-auto">
@@ -388,16 +413,16 @@ function startDashboardServer() {
               Live Load Simulator
             </div>
             <h1 class="text-2xl md:text-3xl font-black tracking-tight">Classroom Testing Environment</h1>
-            <p class="text-neutral-400 text-xs mt-1">Simulating 50 active students with WebSocket messaging, hand-raising, and live WebRTC sync.</p>
+            <p class="text-neutral-400 text-xs mt-1">Simulating ${state.totalBots} students with WebSocket messaging, hand-raising and synthetic signaling. No media streams.</p>
           </div>
           
           <div class="flex items-center gap-3">
             <div class="bg-neutral-900 border border-neutral-800 rounded-2xl px-4 py-2.5 text-right">
               <span class="text-[10px] text-neutral-400 font-bold uppercase tracking-wider block">Target Room Code</span>
-              <span class="text-xl font-mono font-black text-amber-400 tracking-wider">\${state.roomCode}</span>
+              <span class="text-xl font-mono font-black text-amber-400 tracking-wider">${state.roomCode}</span>
             </div>
-            <a href="https://nuke-chat.pages.dev/#/join/\${state.roomCode}\${state.hostKey ? '?hostKey=' + state.hostKey : ''}" target="_blank" class="px-4 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs uppercase tracking-wider rounded-2xl shadow-lg transition-all active:scale-95 flex items-center gap-2">
-              Open As Host ↗
+            <a href="/join" target="_blank" rel="noopener noreferrer" class="px-4 py-3 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs uppercase tracking-wider rounded-2xl shadow-lg transition-all active:scale-95 flex items-center gap-2">
+              ${state.hostKey ? "Open As Host" : "Join Room"} ↗
             </a>
           </div>
         </div>
@@ -407,29 +432,29 @@ function startDashboardServer() {
           <div class="bg-neutral-900/80 border border-neutral-800 p-4 rounded-2xl">
             <span class="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block mb-1">Connected Students</span>
             <div class="text-2xl font-black text-white flex items-baseline gap-1">
-              <span id="stat-connected" class="text-emerald-400">\${state.connectedCount}</span>
-              <span class="text-neutral-500 text-sm font-normal">/ \${state.totalBots}</span>
+              <span id="stat-connected" class="text-emerald-400">${state.connectedCount}</span>
+              <span class="text-neutral-500 text-sm font-normal">/ ${state.totalBots}</span>
             </div>
           </div>
 
           <div class="bg-neutral-900/80 border border-neutral-800 p-4 rounded-2xl">
             <span class="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block mb-1">Active Hand Raises</span>
             <div class="text-2xl font-black text-amber-400" id="stat-hands">
-              \${state.handsRaisedCount}
+              ${state.handsRaisedCount}
             </div>
           </div>
 
           <div class="bg-neutral-900/80 border border-neutral-800 p-4 rounded-2xl">
             <span class="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block mb-1">Q&A Questions</span>
             <div class="text-2xl font-black text-sky-400" id="stat-msgs">
-              \${state.messagesSentCount}
+              ${state.messagesSentCount}
             </div>
           </div>
 
           <div class="bg-neutral-900/80 border border-neutral-800 p-4 rounded-2xl">
             <span class="text-[10px] font-bold text-neutral-400 uppercase tracking-wider block mb-1">Auto-Traffic Mode</span>
             <div class="text-lg font-black" id="stat-auto">
-              \${state.autoTraffic ? "<span class='text-emerald-400'>ACTIVE (5s)</span>" : "<span class='text-neutral-500'>OFF</span>"}
+              ${state.autoTraffic ? "<span class='text-emerald-400'>ACTIVE (5s)</span>" : "<span class='text-neutral-500'>OFF</span>"}
             </div>
           </div>
         </div>
@@ -466,35 +491,15 @@ function startDashboardServer() {
               <span class="text-xs font-bold uppercase tracking-wider text-neutral-400">Real-Time Event Stream</span>
               <span class="text-[10px] text-neutral-500 font-mono">Live updates every 1.5s</span>
             </div>
-            <div id="log-container" class="flex-1 overflow-y-auto space-y-2 font-mono text-xs pr-2">
-              \${state.logs.map((l) => \`
-                <div class="flex items-start gap-2 py-0.5 \${l.type === 'action' ? 'text-amber-300' : l.type === 'success' ? 'text-emerald-400' : l.type === 'warn' ? 'text-amber-400' : l.type === 'error' ? 'text-rose-400' : 'text-neutral-300'}">
-                  <span class="text-neutral-600 shrink-0">[\${l.time}]</span>
-                  <span class="break-all">\${l.msg}</span>
-                </div>
-              \`).join("")}
-            </div>
+            <div id="log-container" class="flex-1 overflow-y-auto space-y-2 font-mono text-xs pr-2"></div>
           </div>
 
           <!-- Student Roster Grid (Compact) -->
           <div class="bg-neutral-900/80 border border-neutral-800 rounded-3xl p-4 flex flex-col h-96">
             <div class="flex items-center justify-between border-b border-neutral-800 pb-3 mb-3">
-              <span class="text-xs font-bold uppercase tracking-wider text-neutral-400">Student Roster (\${state.totalBots})</span>
+              <span class="text-xs font-bold uppercase tracking-wider text-neutral-400">Student Roster (${state.totalBots})</span>
             </div>
-            <div id="roster-container" class="flex-1 overflow-y-auto space-y-1.5 pr-2">
-              \${state.bots.map((b) => \`
-                <div class="flex items-center justify-between p-2 rounded-xl bg-black/40 border border-neutral-800/80 text-xs">
-                  <div class="flex items-center gap-2 min-w-0">
-                    <span class="w-2 h-2 rounded-full \${b.isConnected ? 'bg-emerald-400' : 'bg-neutral-600'}"></span>
-                    <span class="font-bold text-neutral-200 truncate max-w-[130px]">\${b.name}</span>
-                  </div>
-                  <div class="flex items-center gap-1.5 shrink-0">
-                    \${b.handRaised ? "<span class='text-amber-400'>✋</span>" : ""}
-                    <span class="text-[10px] text-neutral-500 font-mono">\${b.isConnected ? 'Online' : 'Offline'}</span>
-                  </div>
-                </div>
-              \`).join("")}
-            </div>
+            <div id="roster-container" class="flex-1 overflow-y-auto space-y-1.5 pr-2"></div>
           </div>
         </div>
 
@@ -504,6 +509,11 @@ function startDashboardServer() {
             refreshData();
           }
 
+          function escapeText(value) {
+            const span = document.createElement("span");
+            span.textContent = value;
+            return span.innerHTML;
+          }
           async function refreshData() {
             try {
               const res = await fetch('/api/status');
@@ -520,7 +530,7 @@ function startDashboardServer() {
               logBox.innerHTML = data.logs.map(l => \`
                 <div class="flex items-start gap-2 py-0.5 \${l.type === 'action' ? 'text-amber-300' : l.type === 'success' ? 'text-emerald-400' : l.type === 'warn' ? 'text-amber-400' : l.type === 'error' ? 'text-rose-400' : 'text-neutral-300'}">
                   <span class="text-neutral-600 shrink-0">[\${l.time}]</span>
-                  <span class="break-all">\${l.msg}</span>
+                  <span class="break-all">\${escapeText(l.msg)}</span>
                 </div>
               \`).join('');
 
@@ -541,6 +551,7 @@ function startDashboardServer() {
             } catch (e) {}
           }
 
+          refreshData();
           setInterval(refreshData, 1500);
         </script>
       </body>
@@ -548,15 +559,15 @@ function startDashboardServer() {
     `);
   });
 
-  server.listen(DASHBOARD_PORT, () => {
-    log(`Local Web Testing Dashboard is LIVE at http://localhost:${DASHBOARD_PORT}`, "success");
+  server.listen(DASHBOARD_PORT, "127.0.0.1", () => {
+    log(`Local Web Testing Dashboard is LIVE at http://127.0.0.1:${DASHBOARD_PORT}`, "success");
   });
 }
 
 // 6. Main Execution
 async function main() {
   console.log("=================================================");
-  console.log("   NukeChat 50-Attendee Classroom Load Simulator ");
+  console.log(`   NukeChat ${TOTAL_BOTS}-Attendee Classroom Load Simulator `);
   console.log("=================================================");
   
   await ensureRoom();
@@ -567,12 +578,14 @@ async function main() {
   setTimeout(() => {
     console.log("\n-------------------------------------------------");
     console.log(`🎯 Room Code: ${state.roomCode}`);
-    console.log(`📊 Local Web Control Dashboard: http://localhost:${DASHBOARD_PORT}`);
-    console.log(`🌐 Open in browser as Host: https://nuke-chat.pages.dev/#/join/${state.roomCode}${state.hostKey ? `?hostKey=${state.hostKey}` : ""}`);
+    console.log(`📊 Local Web Control Dashboard: http://127.0.0.1:${DASHBOARD_PORT}`);
     console.log("-------------------------------------------------\n");
   }, 1000);
 }
 
-main().catch((err) => {
-  console.error("Fatal simulation error:", err);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error("Fatal simulation error:", err.message);
+    process.exitCode = 1;
+  });
+}

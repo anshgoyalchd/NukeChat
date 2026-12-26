@@ -28,6 +28,7 @@
   ],
   "vars": {
     "MAX_ROOM_CAPACITY_TIMED": "50",
+    "MAX_ROOM_CAPACITY_MEET": "60",
     "MAX_ROOM_CAPACITY_P2P": "12",
     "NUM_MATCHMAKING_SHARDS": "3"
   }

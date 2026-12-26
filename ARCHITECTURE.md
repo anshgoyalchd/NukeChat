@@ -1,6 +1,6 @@
 # System Architecture
 
-Nuke Chat is built on a serverless, real-time architecture optimized for Cloudflare's edge network. The core philosophy is **zero permanent server-side data retention** and **independent scaling** of active chat rooms.
+Nuke Chat uses Cloudflare Workers and SQLite-backed Durable Objects for room state. A room has a deadline and explicit cleanup. See [privacy boundaries](SECURITY.md).
 
 ---
 
@@ -39,7 +39,7 @@ To support **Random Chat**, open rooms register themselves into one of multiple 
              │                     │
              │           ┌─────────┴─────────┐
              ▼           ▼                   ▼
-          [WS / E2EE Text]          [WebRTC Signaling]
+          [WS / Encrypted Text]          [WebRTC Signaling]
              │                               │
        SQLite Database                       ▼
    (Messages, Votes, State)          [Direct Peer Connection]
@@ -51,8 +51,9 @@ To support **Random Chat**, open rooms register themselves into one of multiple 
 ## 3. Storage Layer (SQLite in DO)
 Each Room Durable Object utilizes the built-in SQLite engine. SQLite databases are local to the Durable Object and persist only as long as the DO is active.
 - **Auto-Destruction**: When the room's expiration time is reached, or when the active participant count reaches zero, the DO executes an alarm that drops all tables and terminates the instance.
-- **E2EE Ciphertext Storage**: For Timed Chats, the SQLite database only stores the encrypted message ciphertext, initialization vector (nonce), and sender metadata. Plaintext never touches the server.
-- **Zero Storage for P2P**: P2P rooms store room coordination and nuke voting state in SQLite, but no chat history or files are written to the database.
+- Timed rooms store ciphertext, nonce and message metadata. The service knows the room code and salt used for key derivation.
+- P2P rooms store coordination and vote state. Signaling may relay readable text and file offers. WebRTC carries file bytes, which the recipient buffers in IndexedDB.
+- Meet uses the room transport for signaling and Q&A. WebRTC carries presenter media.
 
 ---
 

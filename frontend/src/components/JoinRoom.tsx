@@ -27,10 +27,7 @@ export const JoinRoom: React.FC<JoinRoomProps> = ({
   const [showAdvancedLan, setShowAdvancedLan] = useState(false);
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    // Accept alphanumeric characters for new 8-char codes + digits for legacy 6-digit codes.
-    // Uppercase, strip invalid chars, limit to 8 chars.
-    const val = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
-    setCode(val);
+    setCode(e.target.value.toUpperCase().trim());
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -62,7 +59,7 @@ export const JoinRoom: React.FC<JoinRoomProps> = ({
 
       <div className="bg-surface border border-[#E4E2DD] p-6 sm:p-8 rounded-3xl shadow-lg shadow-black/5">
         <h2 className="text-2xl font-bold tracking-tight text-primaryText mb-1.5">Join a Chat Room</h2>
-        <p className="text-xs text-secondaryText mb-6 leading-relaxed">Enter a 6-digit room code to join an existing session.</p>
+        <p className="text-xs text-secondaryText mb-6 leading-relaxed">Enter the room code from your invitation.</p>
 
         <form onSubmit={handleSubmit} className="space-y-6">
           {/* Room Code Input */}
@@ -73,20 +70,8 @@ export const JoinRoom: React.FC<JoinRoomProps> = ({
             <input
               type="text"
               inputMode="text"
-              maxLength={8}
               value={code}
               onChange={handleInputChange}
-              onKeyDown={(e) => {
-                // Allow alphanumeric, control keys, and clipboard shortcuts
-                if (
-                  !/[A-Za-z0-9]/.test(e.key) &&
-                  !["Backspace", "Tab", "Enter", "ArrowLeft", "ArrowRight", "Delete"].includes(e.key) &&
-                  !e.ctrlKey &&
-                  !e.metaKey
-                ) {
-                  e.preventDefault();
-                }
-              }}
               placeholder="E.G. AB3D7K9M"
               required
               disabled={isJoining}
@@ -104,7 +89,7 @@ export const JoinRoom: React.FC<JoinRoomProps> = ({
                   <span>{errorMessage}</span>
                 </div>
               )}
-              {offlineCandidateCode && onJoinOfflineSubmit && (
+              {offlineCandidateCode && code === offlineCandidateCode && onJoinOfflineSubmit && (
                 <button
                   type="button"
                   onClick={() => onJoinOfflineSubmit(offlineCandidateCode)}

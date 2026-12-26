@@ -5,6 +5,10 @@
   "scripts": {
     "offline:start": "node offline-meet/server/host-daemon.cjs",
     "offline:build": "npm run build --prefix offline-meet/client",
+    "test": "npm test --workspaces && node --test offline-meet/server/host-daemon.test.cjs scripts/service-worker.test.cjs scripts/simulator.test.cjs",
+    "test:worker": "node scripts/classroom-audit.cjs",
+    "test:browser": "node scripts/browser-audit.cjs",
+    "typecheck": "tsc --noEmit -p backend && tsc --noEmit -p frontend && tsc --noEmit -p offline-meet/client",
     "test:classroom": "node scripts/simulate-classroom.cjs",
     "test:50": "node scripts/simulate-classroom.cjs --count=50"
   },
@@ -15,5 +19,11 @@
   "dependencies": {
     "selfsigned": "^5.5.0",
     "ws": "^8.21.3"
+  },
+  "devDependencies": {
+    "@types/node": "26.4.1",
+    "esbuild": "0.21.5",
+    "miniflare": "3.20250718.3",
+    "puppeteer-core": "25.10.0"
   }
 }

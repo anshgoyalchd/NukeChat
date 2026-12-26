@@ -30,9 +30,7 @@ export const Home: React.FC<HomeProps> = ({
   const [code, setCode] = useState("");
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    // Accept alphanumeric for new 8-char codes + digits for legacy 6-digit codes
-    const cleaned = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
-    setCode(cleaned);
+    setCode(e.target.value.toUpperCase().trim());
   };
 
   const handleJoinSubmit = (e: React.FormEvent) => {
@@ -112,7 +110,7 @@ export const Home: React.FC<HomeProps> = ({
 
       {/* Description Text */}
       <p className="text-secondaryText text-xs sm:text-sm max-w-lg mb-8 leading-relaxed font-medium">
-        Nuke Chat provides secure, temporary, and anonymous messaging rooms for people who don't want permanent conversation histories. Zero signup, zero tracking.
+        Nuke Chat provides secure, temporary, and anonymous messaging rooms for people who don't want permanent conversation histories. No signup required.
       </p>
 
       {/* Active Session Warning or Join Action Area */}
@@ -126,14 +124,21 @@ export const Home: React.FC<HomeProps> = ({
           <p className="text-secondaryText mb-5 text-[11px] max-w-xs mx-auto leading-relaxed">
             You're currently connected in <span className="font-bold text-primaryText">{activeRoomCode}</span>. Please rejoin or exit to join a new room.
           </p>
+          {errorMessage && <p role="alert" className="mb-3 text-xs text-red-700">{errorMessage}</p>}
+          {offlineCandidateCode === activeRoomCode && onJoinOfflineSubmit && (
+            <button type="button" className="mb-3 text-xs font-bold text-amber-800"
+              onClick={() => onJoinOfflineSubmit(activeRoomCode)}>Join Offline ({activeRoomCode})</button>
+          )}
           <div className="flex flex-col gap-2.5">
             <button
+              disabled={isJoining}
               onClick={onRejoinClick}
               className="w-full py-2.5 bg-[#6366F1] hover:bg-[#4F46E5] text-white font-semibold text-xs tracking-wide rounded-full shadow-md shadow-indigo-600/10 active:scale-[0.98] active:translate-y-[1px] transition-all duration-200"
             >
               REJOIN ROOM ({activeRoomCode})
             </button>
             <button
+              disabled={isJoining}
               onClick={onLeaveSessionClick}
               className="w-full py-2.5 border border-[#E4E2DD] hover:bg-black/5 text-brand-coral font-semibold text-xs tracking-wide rounded-full active:scale-[0.98] active:translate-y-[1px] transition-all duration-200"
             >
@@ -156,20 +161,8 @@ export const Home: React.FC<HomeProps> = ({
                   <input
                     type="text"
                     inputMode="text"
-                    maxLength={8}
                     value={code}
                     onChange={handleInputChange}
-                    onKeyDown={(e) => {
-                      // Allow alphanumeric, control keys, and clipboard shortcuts
-                      if (
-                        !/[A-Za-z0-9]/.test(e.key) &&
-                        !["Backspace", "Tab", "Enter", "ArrowLeft", "ArrowRight", "Delete"].includes(e.key) &&
-                        !e.ctrlKey &&
-                        !e.metaKey
-                      ) {
-                        e.preventDefault();
-                      }
-                    }}
                     placeholder="e.g. AB3D7K9M"
                     disabled={isJoining}
                     aria-label="Room Code"
@@ -199,7 +192,7 @@ export const Home: React.FC<HomeProps> = ({
                     <span>{errorMessage}</span>
                   </div>
                 )}
-                {offlineCandidateCode && onJoinOfflineSubmit && (
+                {offlineCandidateCode && (!code || code === offlineCandidateCode) && onJoinOfflineSubmit && (
                   <button
                     type="button"
                     onClick={() => onJoinOfflineSubmit(offlineCandidateCode)}
@@ -283,7 +276,7 @@ export const Home: React.FC<HomeProps> = ({
               <span className="transition-transform duration-200 group-open:rotate-180 text-secondaryText">▼</span>
             </summary>
             <p className="mt-3 text-[11px] text-secondaryText leading-relaxed">
-              Nuke Chat is a secure, temporary, and completely anonymous communication tool that doesn't retain logs, histories, or user accounts. You can create a room or join one with a unique room code, type under an automatically generated identity, and discard the room whenever you're done.
+              Nuke Chat lets you create or join temporary rooms using a room code and a nickname. You can use the generated identity or choose your own.
             </p>
           </details>
 
@@ -293,7 +286,7 @@ export const Home: React.FC<HomeProps> = ({
               <span className="transition-transform duration-200 group-open:rotate-180 text-secondaryText">▼</span>
             </summary>
             <p className="mt-3 text-[11px] text-secondaryText leading-relaxed">
-              Yes, entirely. For Timed Chat rooms, all text messages are encrypted client-side using <strong>AES-256-GCM</strong>. The encryption keys are derived from the room code and salt, and are never transmitted to our servers. For P2P Chat rooms, files and messages are sent directly from browser to browser using WebRTC Data Channels.
+              Your browser encrypts timed messages with AES-256-GCM. The service knows the room code and salt used to derive the key. P2P files travel over WebRTC. Chat text and file offers may pass through the signaling server.
             </p>
           </details>
 
@@ -303,7 +296,7 @@ export const Home: React.FC<HomeProps> = ({
               <span className="transition-transform duration-200 group-open:rotate-180 text-secondaryText">▼</span>
             </summary>
             <p className="mt-3 text-[11px] text-secondaryText leading-relaxed">
-              The Nuke feature allows any participant in a room to initiate a vote to clear the chat. Once the vote passes (majority of active users agree), all chat records are permanently wiped from the server, client caches are cleared, and active WebSocket connections are immediately severed.
+              Anyone in the room can vote. A strict majority ends the room, clears its server records and disconnects participants. Others may keep copies they saved.
             </p>
           </details>
 
@@ -313,7 +306,7 @@ export const Home: React.FC<HomeProps> = ({
               <span className="transition-transform duration-200 group-open:rotate-180 text-secondaryText">▼</span>
             </summary>
             <p className="mt-3 text-[11px] text-secondaryText leading-relaxed">
-              No registration, emails, or phone numbers are ever required. Nuke Chat is a zero-account web application that runs directly in your browser. Since we do not track sessions, your privacy is protected by default.
+              No signup, email or phone number is required. Your browser remembers your nickname and active room so you can rejoin.
             </p>
           </details>
 
@@ -323,7 +316,7 @@ export const Home: React.FC<HomeProps> = ({
               <span className="transition-transform duration-200 group-open:rotate-180 text-secondaryText">▼</span>
             </summary>
             <p className="mt-3 text-[11px] text-secondaryText leading-relaxed">
-              When creating a room, you can select an expiration timer of 15 minutes, 30 minutes, 1 hour, or 2 hours. Once the timer ends, the room and its messages are permanently destroyed. P2P mesh chat rooms also auto-destroy as soon as the last active user leaves.
+              Timed rooms last 15, 30, 60 or 120 minutes. P2P and Meet rooms last up to two hours. Empty rooms have a short grace period for reconnection.
             </p>
           </details>
         </div>
@@ -377,7 +370,7 @@ export const Home: React.FC<HomeProps> = ({
                   Hey, I'm Ansh. I built <strong>Nuke Chat</strong> because sharing a file or sending a quick message shouldn't require creating an account, installing apps, or letting servers store your private conversations.
                 </p>
                 <p>
-                  Everything runs directly in your browser. Chats are encrypted on your device with <strong>AES-256-GCM</strong>, and when you're on the same Wi-Fi, data streams peer-to-peer via <strong>WebRTC</strong> without using external internet bandwidth. The moment a room expires or someone nukes it, all data is permanently wiped with zero logs left behind.
+                  Timed messages are encrypted in your browser. Local Meet uses WebRTC to share a screen or camera with attendees over local or internet connections.
                 </p>
               </div>
 
@@ -397,7 +390,7 @@ export const Home: React.FC<HomeProps> = ({
                 </span>
                 <span className="text-[10px] font-semibold px-2.5 py-1 rounded-lg bg-background border border-[#E4E2DD] text-primaryText flex items-center gap-1.5">
                   <span className="w-1.5 h-1.5 rounded-full bg-sky-500 inline-block" />
-                  Zero Server Database Logs
+                  Temporary room history
                 </span>
               </div>
             </div>

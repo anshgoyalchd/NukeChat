@@ -26,7 +26,7 @@ export function extractSdpParams(sdp: string): SdpExtract | null {
     }
 
     // Extract candidates - prefer local private Wi-Fi / LAN IP (192.168.x, 10.x, 172.16-31.x)
-    const candMatches = [...sdp.matchAll(/(?:a=)?candidate:\S+ \d+ \w+ \d+ (\S+) (\d+) typ host/gi)];
+    const candMatches = [...sdp.matchAll(/(?:a=)?candidate:\S+ 1 udp \d+ (\S+) (\d+) typ host/gi)];
     let ip = "";
     let port = "";
 
@@ -36,10 +36,7 @@ export function extractSdpParams(sdp: string): SdpExtract | null {
       if (
         candIp.startsWith("192.168.") ||
         candIp.startsWith("10.") ||
-        candIp.startsWith("172.16.") ||
-        candIp.startsWith("172.20.") ||
-        candIp.startsWith("172.30.") ||
-        candIp.startsWith("172.31.")
+        /^172\.(1[6-9]|2\d|3[01])\./.test(candIp)
       ) {
         ip = candIp;
         port = m[2];
@@ -63,20 +60,6 @@ export function extractSdpParams(sdp: string): SdpExtract | null {
     if (!ip && candMatches.length > 0) {
       ip = candMatches[0][1];
       port = candMatches[0][2];
-    }
-
-    // 4. Fallback to known custom host IP or LAN hostname if candidates were obscured
-    if (!ip && typeof window !== "undefined") {
-      try {
-        const customIp = localStorage.getItem("nukechat_custom_host_ip");
-        if (customIp && (customIp.startsWith("192.168.") || customIp.startsWith("10."))) {
-          ip = customIp;
-          port = "50000";
-        } else if (window.location.hostname && (window.location.hostname.startsWith("192.168.") || window.location.hostname.startsWith("10."))) {
-          ip = window.location.hostname;
-          port = "50000";
-        }
-      } catch (e) {}
     }
 
     let mTypes = "";
@@ -283,13 +266,17 @@ export async function parsePairingQr(rawString: string): Promise<
       const kind = parts[0]; // 'O' or 'A'
       const roomCode = parts[1];
       const peerId = parts[2];
-      const mTypes = parts[3] || "dv";
+      const mTypes = parts[3];
       const ufrag = parts[4];
       const pwd = parts[5];
       const fpHex = parts[6];
-      const hostPort = (parts[7] || "").split(":");
-      const ip = hostPort[0] || "127.0.0.1";
-      const port = hostPort[1] || "50000";
+      if (parts.length !== 8 || (kind !== "O" && kind !== "A") || !roomCode || !peerId ||
+          !/^[dva]+$/.test(mTypes) || !ufrag || !pwd || !/^[a-f0-9]{64}$/i.test(fpHex) ||
+          /[\r\n]/.test(clean)) return null;
+      const separator = parts[7].lastIndexOf(":");
+      const ip = parts[7].slice(0, separator);
+      const port = parts[7].slice(separator + 1);
+      if (separator < 1 || /\s/.test(ip) || !/^\d+$/.test(port) || +port < 1 || +port > 65535) return null;
 
       const sdp = buildSdpFromParams({ ufrag, pwd, fpHex, ip, port, mTypes }, kind === "O");
 
@@ -315,6 +302,8 @@ export async function parsePairingQr(rawString: string): Promise<
       clean = clean.slice(3);
     }
     const parsed = JSON.parse(clean);
+    if (typeof parsed?.c !== "string" || !parsed.c || typeof parsed.s !== "string" ||
+        (parsed.t === "O" && !parsed.h) || (parsed.t === "A" && !parsed.u)) return null;
     if (parsed.t === "O" && parsed.s) {
       const sdp = await decompressSdp(parsed.s);
       return {

@@ -44,17 +44,8 @@ console.log('[build-sw] Found assets to precache:', staticAssets);
 const buildHash = Date.now().toString(36);
 const cacheName = `nukechat-v-${buildHash}`;
 
-let swContent = fs.readFileSync(swFile, 'utf-8');
-
-swContent = swContent.replace(
-  /const CACHE_NAME = ["'][^"']+["'];/,
-  `const CACHE_NAME = "${cacheName}";`
-);
-
-swContent = swContent.replace(
-  /const STATIC_ASSETS = \[[^\]]*\];/s,
-  `const STATIC_ASSETS = ${JSON.stringify(staticAssets, null, 2)};`
-);
+const serviceWorkerSource = require('./service-worker-source.cjs');
+const swContent = serviceWorkerSource(fs.readFileSync(swFile, 'utf-8'), staticAssets, cacheName);
 
 fs.writeFileSync(swFile, swContent, 'utf-8');
 console.log(`[build-sw] Successfully updated ${swFile} with ${staticAssets.length} precached assets (Cache: ${cacheName})`);

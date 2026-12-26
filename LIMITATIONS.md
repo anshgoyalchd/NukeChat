@@ -6,11 +6,9 @@ To keep Nuke Chat free and serverless, several structural trade-offs were made. 
 
 ## 1. WebRTC NAT Traversal Constraints
 
-### The TURN Server Limitation
-- Nuke Chat uses public STUN servers to resolve public IP addresses for direct peer connection.
-- **No TURN Server**: The app does not include a TURN (Traversal Using Relays around NAT) server, as TURN routing costs money (often $0.05 - $0.15 per GB).
-- **Network Failures**: In environments with strict symmetric NATs or corporate firewalls (e.g., some universities, office networks, public Wi-Fi), direct WebRTC connection will fail.
-- **Handling**: When a connection cannot be established after 10 seconds, the frontend alerts the user: *"P2P connection couldn't be established on this network. Please try switching to cellular data or another network."*
+### Network requirements
+
+WebRTC uses ICE candidates to establish a connection. TURN depends on the configured provider. Firewalls and Wi-Fi client isolation can prevent direct connections. Joining a Meet and receiving video are separate checks.
 
 ---
 
@@ -29,8 +27,12 @@ To keep Nuke Chat free and serverless, several structural trade-offs were made. 
 
 ## 3. Session Boundaries
 
+### Meet and shared Wi-Fi
+
+Meet allows 60 active participants including the presenter. A class with 50 students can use one public IP. HTTP checks and socket upgrades have separate per-session, address and distinct-code budgets. See [shared addresses](API.md#shared-addresses). These budgets are per Worker isolate. Presenter bandwidth, Wi-Fi conditions and relay access still determine media delivery.
+
 ### One Room Rule
-- A device is limited to one room using LocalStorage session flags.
+- Tabs use local storage and, where available, Web Locks to coordinate room entry under one origin.
 - **Technical Bypass**: A user can bypass this rule by:
   - Opening an Incognito window.
   - Using a different browser (e.g., Firefox and Chrome).

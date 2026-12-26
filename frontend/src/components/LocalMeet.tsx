@@ -29,6 +29,7 @@ import { TextMessageBody } from "./TextMessageBody";
 import { BroadcastSource, StreamHealth } from "../hooks/useLocalMeet";
 import { renderQrCode, getOptimalCameraDeviceId, getAvailableBackCameras } from "../utils/offlinePairing";
 import jsQR from "jsqr";
+import { getHandRaises, getMeetRoster } from "../utils/meetRoster";
 
 interface LocalMeetProps {
   roomCode: string;
@@ -150,9 +151,12 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
   const qrCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scannerVideoRef = useRef<HTMLVideoElement | null>(null);
   const scannerStreamRef = useRef<MediaStream | null>(null);
+  const scannerGeneration = useRef(0);
 
   const handleOpenOfflineModal = async () => {
     setShowOfflineModal(true);
+    setOfflineModalTab(isHost ? "qr" : "scan");
+    setScanStatus(null);
     if (isHost && generateOfflineOfferQr && !generatedQrString) {
       setIsGeneratingQr(true);
       try {
@@ -180,6 +184,7 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
   const [currentScannerCameraIndex, setCurrentScannerCameraIndex] = useState(0);
 
   const stopScanner = () => {
+    scannerGeneration.current++;
     if (scannerStreamRef.current) {
       scannerStreamRef.current.getTracks().forEach((t) => t.stop());
       scannerStreamRef.current = null;
@@ -197,7 +202,8 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
         try {
           const ok = await applyOfflineAnswerQr(raw);
           if (ok) {
-            setScanStatus("Connected successfully over local Wi-Fi!");
+            setGeneratedQrString(null);
+            setScanStatus("Answer accepted. Connecting over local Wi-Fi…");
             setTimeout(() => setShowOfflineModal(false), 1200);
           } else {
             if (raw.includes(":O|") || raw.includes('"t":"O"')) {
@@ -237,6 +243,7 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
   };
 
   const startScanner = async (preferredDeviceId?: string) => {
+    const generation = ++scannerGeneration.current;
     setScannerActive(true);
     setScanStatus("Opening camera...");
     try {
@@ -246,6 +253,7 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
       }
 
       const optimalDeviceId = await getOptimalCameraDeviceId("environment", preferredDeviceId);
+      if (generation !== scannerGeneration.current) return;
       const videoConstraints: MediaTrackConstraints = optimalDeviceId
         ? { deviceId: { exact: optimalDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
         : { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } };
@@ -253,6 +261,10 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
       const stream = await navigator.mediaDevices.getUserMedia({
         video: videoConstraints,
       });
+      if (generation !== scannerGeneration.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       scannerStreamRef.current = stream;
 
       // Lock zoom to 1.0x if available (prevent default 0.5x ultra-wide)
@@ -271,6 +283,7 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
 
       // Ensure video element receives stream and plays immediately on mount
       const attachVideo = () => {
+        if (generation !== scannerGeneration.current) return;
         if (scannerVideoRef.current) {
           scannerVideoRef.current.srcObject = stream;
           scannerVideoRef.current.play().catch((e) => {
@@ -295,7 +308,7 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
       const offscreenCtx = offscreenCanvas.getContext("2d", { willReadFrequently: true });
 
       const scanInterval = setInterval(async () => {
-        if (!scannerVideoRef.current || !scannerStreamRef.current) {
+        if (generation !== scannerGeneration.current || !scannerVideoRef.current || !scannerStreamRef.current) {
           clearInterval(scanInterval);
           return;
         }
@@ -307,6 +320,7 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
         if (nativeDetector) {
           try {
             const codes = await nativeDetector.detect(video);
+            if (generation !== scannerGeneration.current) return;
             if (codes && codes.length > 0) {
               const raw = codes[0].rawValue;
               clearInterval(scanInterval);
@@ -346,6 +360,8 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
         } catch (e) {}
       }, 150);
     } catch (err: any) {
+      if (generation !== scannerGeneration.current) return;
+      stopScanner();
       setScanStatus("Camera access unavailable. You can paste the pairing token manually below.");
     }
   };
@@ -670,9 +686,7 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
   }, [messages, isDrawerOpen, drawerTab]);
 
   // Detect recent hand-raise message for teacher alert toast
-  const recentHandRaise = messages
-    .filter((m) => m.text?.startsWith("✋ ") && Date.now() - m.timestamp < 10000)
-    .slice(-1)[0];
+  const [, updateHandRaises] = React.useReducer((tick: number) => tick + 1, 0);
 
   // Direct join URL for sharing (works seamlessly on WhatsApp, Telegram, SMS, web)
   const inviteUrl = typeof window !== "undefined" ? `${window.location.origin}/?join=${roomCode}` : "";
@@ -723,61 +737,14 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
     }
   };
 
-  // Effective participants merging server and direct LAN discovery (works 100% offline)
-  const effectiveParticipants = React.useMemo(() => {
-    const map = new Map<string, { id: string; identity: string; avatar: string }>();
-
-    // 1. Server participants
-    (participants || []).forEach((p) => {
-      if (p.id) map.set(p.id, p);
-    });
-
-    // 2. Direct LAN participants discovered over WebRTC DataChannel
-    (lanParticipants || []).forEach((p) => {
-      if (p.id) map.set(p.id, p);
-    });
-
-    // 3. If I am host, purge any stale server participant records matching my identity or previous hostId
-    if (isHost) {
-      for (const [id, p] of map.entries()) {
-        if (id !== mySessionId && (id === hostId || p.identity.toLowerCase() === (identityName || "").toLowerCase())) {
-          map.delete(id);
-        }
-      }
-    }
-
-    // 4. Always ensure current self is present
-    map.set(mySessionId, {
-      id: mySessionId,
-      identity: identityName || (isHost ? "Teacher" : "Student"),
-      avatar: "",
-    });
-
-    return Array.from(map.values());
+  const { hostParticipant, joinees, total } = React.useMemo(() => {
+    return getMeetRoster(participants, lanParticipants, {
+      id: mySessionId, identity: identityName || (isHost ? "Teacher" : "Student"), avatar: "",
+    }, isHost ? mySessionId : hostId);
   }, [participants, lanParticipants, mySessionId, identityName, isHost, hostId]);
-
-  const hostParticipant =
-    effectiveParticipants.find((p) => p.id === hostId || (isHost && p.id === mySessionId)) ||
-    (isHost ? { id: mySessionId, identity: identityName || "Teacher", avatar: "" } : null);
   const hostName = hostParticipant?.identity || (isHost ? identityName : "Teacher");
-
-  // Joinees / Viewers: strictly students. The Broadcaster/Host must NEVER appear in joinees!
-  const joinees = React.useMemo(() => {
-    return effectiveParticipants.filter((p) => {
-      // 1. Host is never a joinee
-      if (isHost) {
-        if (p.id === mySessionId || p.id === hostId) return false;
-        if (identityName && p.identity.toLowerCase() === identityName.toLowerCase()) return false;
-      }
-      // 2. Exclude the host participant for students
-      if (hostId && p.id === hostId) return false;
-      if (hostParticipant && p.id === hostParticipant.id) return false;
-      if (hostParticipant && p.identity.toLowerCase() === hostParticipant.identity.toLowerCase()) return false;
-      return true;
-    });
-  }, [effectiveParticipants, isHost, mySessionId, hostId, identityName, hostParticipant]);
-
-  const effectiveViewerCount = isHost ? Math.max(joinees.length, activeViewersCount) : effectiveParticipants.length;
+  const effectiveViewerCount = joinees.length;
+  const headerCount = isHost ? effectiveViewerCount : total;
 
   // Star Topology count: when offline without internet, all active connections are LAN star topology.
   // When online, strictly use measured starViewersCount from WebRTC stats.
@@ -794,14 +761,13 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
     ? (!isNetworkOnline || !isConnected || effectiveStarViewers > 0 || (effectiveViewerCount > 0 && relayViewersCount === 0))
     : (connectionTopology !== "relay");
 
-  // Active hand raises (detected within last 60s)
-  const activeHandRaises = new Set<string>();
-  const now = Date.now();
-  messages.forEach((m) => {
-    if (m.text && m.text.includes("raised their hand") && now - (m.timestamp || 0) < 60000) {
-      activeHandRaises.add(m.senderName);
-    }
-  });
+  const { activeHandRaises, recentHandRaise, nextUpdate } = getHandRaises(messages, joinees, Date.now());
+  // Expire the toast and participant badges even if no other messages arrive.
+  useEffect(() => {
+    if (!Number.isFinite(nextUpdate)) return;
+    const timer = setTimeout(updateHandRaises, Math.max(0, nextUpdate - Date.now()));
+    return () => clearTimeout(timer);
+  }, [nextUpdate]);
 
   return (
     <div className="flex flex-col h-[100dvh] bg-black text-white select-none overflow-hidden font-sans">
@@ -890,10 +856,10 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
                 ? "bg-white text-black shadow"
                 : "bg-white/[0.06] hover:bg-white/[0.09] border border-white/10 text-neutral-300 hover:text-white"
             }`}
-            title={`View participants (${effectiveViewerCount})`}
+            title={`View participants (${headerCount})`}
           >
             <Users className="w-3.5 h-3.5" />
-            <span>{effectiveViewerCount}</span>
+            <span>{headerCount}</span>
             <span className="hidden lg:inline font-normal text-neutral-400 text-[11px]">
               {isHost ? (effectiveViewerCount === 1 ? "Viewer" : "Viewers") : "in Class"}
             </span>
@@ -1569,7 +1535,7 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
                   }`}
                 >
                   <Users className="w-3.5 h-3.5" />
-                  <span>Joinees ({effectiveParticipants.length})</span>
+                  <span>Joinees ({effectiveViewerCount})</span>
                 </button>
 
                 <button
@@ -1659,7 +1625,7 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
                         <div>
                           <p className="font-extrabold text-xs text-white">Classroom Audience</p>
                           <p className="text-[10px] text-neutral-400">
-                            {effectiveParticipants.length - 1} attendee{effectiveParticipants.length - 1 !== 1 ? "s" : ""} waiting for broadcast
+                            {effectiveViewerCount} attendee{effectiveViewerCount !== 1 ? "s" : ""} waiting for broadcast
                           </p>
                         </div>
                       </div>
@@ -1705,7 +1671,7 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
                 )}
 
                 <div className="flex items-center justify-between text-neutral-400 text-xxs font-bold uppercase tracking-wider px-1">
-                  <span>In This Classroom ({effectiveParticipants.length})</span>
+                  <span>In This Classroom ({total})</span>
                   <span className="text-emerald-400 flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                     Live
@@ -1779,7 +1745,7 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
                     <div className="space-y-1.5">
                       {joinees.map((p) => {
                         const isMe = p.id === mySessionId;
-                        const hasHandRaised = activeHandRaises.has(p.identity);
+                        const hasHandRaised = activeHandRaises.has(p.id);
                         return (
                           <div
                             key={p.id}
@@ -1922,6 +1888,7 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
                   <input
                     type="text"
                     value={chatInput}
+                    maxLength={8000}
                     onChange={(e) => setChatInput(e.target.value)}
                     placeholder="Ask question or paste code..."
                     className="flex-1 px-3.5 py-2 bg-black border border-neutral-700 text-white rounded-xl text-xs outline-none focus:border-emerald-500 transition-colors placeholder:text-neutral-500"

@@ -32,6 +32,7 @@ function playNotificationChime() {
     gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.3);
     osc.connect(gain);
     gain.connect(ctx.destination);
+    osc.onended = () => void ctx.close();
     osc.start();
     osc.stop(ctx.currentTime + 0.3);
   } catch (e) {}
@@ -44,6 +45,7 @@ export default function App() {
   const [inputCode, setInputCode] = useState<string>("");
   const [myIdentity, setMyIdentity] = useState<string>("");
   const [isDiscovering, setIsDiscovering] = useState(false);
+  const [daemonOrigin, setDaemonOrigin] = useState(window.location.origin);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
 
   // WebSocket & Signaling State
@@ -137,9 +139,11 @@ export default function App() {
         clearTimeout(timeout);
         if (res.ok) {
           const data = await res.json();
-          if (data.success && data.roomCode) {
-            setRoomCode(data.roomCode);
-            setInputCode(data.roomCode);
+          const code = data.defaultRoomCode || data.roomCode;
+          if (data.success && code) {
+            setDaemonOrigin(origin);
+            setRoomCode(code);
+            setInputCode(code);
             setIsDiscovering(false);
             setRole("attendee");
             return;
@@ -156,23 +160,14 @@ export default function App() {
   useEffect(() => {
     if (role === "lobby" || !roomCode) return;
 
-    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const host = window.location.host;
-    const wsUrl = `${protocol}//${host}/ws/offline?room=${roomCode}&isHost=${role === "host"}`;
+    const query = new URLSearchParams({ room: roomCode, identity: myIdentity, isHost: String(role === "host") });
+    const wsUrl = `${daemonOrigin.replace(/^http/, "ws")}/ws/offline?${query}`;
 
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
     ws.onopen = () => {
       setWsConnected(true);
-      ws.send(
-        JSON.stringify({
-          type: "JOIN",
-          room: roomCode,
-          identity: myIdentity,
-          isHost: role === "host",
-        })
-      );
     };
 
     ws.onmessage = async (event) => {
@@ -180,13 +175,24 @@ export default function App() {
         const msg = JSON.parse(event.data);
 
         switch (msg.type) {
-          case "ROOM_JOINED":
-            setParticipants(msg.participants || []);
-            if (msg.isBroadcasting && role === "attendee") {
-              setIsBroadcasting(true);
-              setBroadcastType(msg.broadcastType);
+          case "ROOM_JOINED": {
+            const { participants: roster, selfPublicId, hostId, isBroadcasting, broadcastType } = msg.payload;
+            if (role === "host" && selfPublicId && hostId !== selfPublicId) {
+              setDiscoveryError("This room already has a presenter. Please start another room.");
+              setRole("lobby");
+              return;
+            }
+            setParticipants(roster);
+            setHandsRaised(new Set(roster.filter((p: any) => p.handRaised).map((p: any) => p.id)));
+            if (selfPublicId && role === "attendee") {
+              setIsBroadcasting(!!isBroadcasting);
+              setBroadcastType(broadcastType);
+            } else if (role === "host" && !selfPublicId && hostStreamRef.current) {
+              // Existing clients receive the same event with the new peer as sender.
+              initiateStreamToPeer(msg.senderId, hostStreamRef.current);
             }
             break;
+          }
 
           case "PEER_JOINED":
             setParticipants((prev) => [...prev.filter((p) => p.id !== msg.peer.id), msg.peer]);
@@ -196,15 +202,19 @@ export default function App() {
             }
             break;
 
-          case "PEER_LEFT":
-            setParticipants((prev) => prev.filter((p) => p.id !== msg.peerId));
-            if (peerConnectionsRef.current[msg.peerId]) {
-              try {
-                peerConnectionsRef.current[msg.peerId].close();
-              } catch (e) {}
-              delete peerConnectionsRef.current[msg.peerId];
-            }
+          case "PEER_LEFT": {
+            const { participantId, participants: roster } = msg.payload;
+            setParticipants(roster);
+            setHandsRaised((prev) => {
+              const next = new Set(prev);
+              next.delete(participantId);
+              return next;
+            });
+            peerConnectionsRef.current[participantId]?.close();
+            delete peerConnectionsRef.current[participantId];
+            delete candidatesQueueRef.current[participantId];
             break;
+          }
 
           case "STREAM_STATUS":
             setIsBroadcasting(msg.payload.isBroadcasting);
@@ -242,14 +252,30 @@ export default function App() {
       } catch (err) {}
     };
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       setWsConnected(false);
+      setDiscoveryError(event.reason || "The classroom disconnected. Please rejoin.");
+      setRole("lobby");
     };
 
     return () => {
+      ws.onmessage = ws.onopen = ws.onclose = null;
       ws.close();
+      wsRef.current = null;
+      Object.values(peerConnectionsRef.current).forEach((pc) => pc.close());
+      peerConnectionsRef.current = {};
+      candidatesQueueRef.current = {};
+      hostStreamRef.current?.getTracks().forEach((track) => track.stop());
+      hostStreamRef.current = remoteStreamRef.current = null;
+      setIsBroadcasting(false);
+      setRemoteStream(null);
+      setParticipants([]);
+      setHandsRaised(new Set());
+      setMyHandRaised(false);
+      setMessages([]);
+      setNewMessageText("");
     };
-  }, [role, roomCode, myIdentity]);
+  }, [role, roomCode, myIdentity, daemonOrigin]);
 
   // Candidate queue for in-flight WebRTC negotiation
   const candidatesQueueRef = useRef<Record<string, any[]>>({});
@@ -323,10 +349,7 @@ export default function App() {
   const createPeerConnection = (targetId: string): RTCPeerConnection => {
     // 100% Direct LAN (Star Topology) ICE configuration with zero internet
     const pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: "stun:stun.cloudflare.com:3478" },
-        { urls: "stun:stun.l.google.com:19302" },
-      ],
+      iceServers: [],
       iceCandidatePoolSize: 0,
     });
 
@@ -427,6 +450,8 @@ export default function App() {
 
   // 5. Host Broadcasting Actions
   const startBroadcast = async (type: "camera" | "screen") => {
+    const socket = wsRef.current;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
     try {
       let stream: MediaStream;
 
@@ -452,6 +477,10 @@ export default function App() {
         });
       }
 
+      if (socket !== wsRef.current || socket.readyState !== WebSocket.OPEN) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       hostStreamRef.current = stream;
       setIsBroadcasting(true);
       setBroadcastType(type);
@@ -531,7 +560,7 @@ export default function App() {
   };
 
   const copyInviteLink = () => {
-    const url = `${window.location.origin}/#/?room=${roomCode}`;
+    const url = `${daemonOrigin}/#/?room=${roomCode}`;
     navigator.clipboard.writeText(url);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
@@ -639,7 +668,7 @@ export default function App() {
   // RENDER: 2. Host / Attendee Classroom Interface
   // -------------------------------------------------------------
   const isHost = role === "host";
-  const effectiveViewers = Math.max(0, participants.length - (isHost ? 1 : 0));
+  const effectiveViewers = participants.filter((p) => !p.isHost).length;
 
   return (
     <div className="h-screen max-h-screen w-screen bg-black text-white flex flex-col select-none overflow-hidden">

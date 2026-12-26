@@ -1,8 +1,10 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { WORDS } from "./utils/words";
+import { roomCapacity } from "./room-policy";
+import { normalizeRoomCode } from "../../shared/room-code";
+export { normalizeRoomCode };
 import { RoomType, RoomVisibility } from "../../shared/types";
-import { checkRateLimit } from "./rate-limiter";
+import { allowAdmission, checkRateLimit } from "./rate-limiter";
 
 // Hono bindings interface
 export interface Env {
@@ -10,6 +12,7 @@ export interface Env {
   MATCHMAKING_DO: DurableObjectNamespace;
   MAX_ROOM_CAPACITY_TIMED: string;
   MAX_ROOM_CAPACITY_P2P: string;
+  MAX_ROOM_CAPACITY_MEET?: string;
   NUM_MATCHMAKING_SHARDS: string;
   // METERED_API_KEY and METERED_APP_NAME are now managed via `wrangler secret put`
   // and are NOT stored in vars/wrangler.json. Remove them from wrangler.json if present.
@@ -20,6 +23,8 @@ const ALLOWED_ORIGINS = [
   "https://nuke-chat.pages.dev",
   "http://localhost:5173",
   "http://localhost:4173",
+  "http://127.0.0.1:4173",
+  "http://127.0.0.1:5173",
   "http://localhost:8080",
   "http://localhost:8443",
 ];
@@ -33,6 +38,7 @@ app.use(
     origin: (origin) => (ALLOWED_ORIGINS.includes(origin) ? origin : ALLOWED_ORIGINS[0]),
     allowMethods: ["GET", "POST", "OPTIONS"],
     allowHeaders: ["Content-Type", "X-Session-ID"],
+    exposeHeaders: ["Retry-After"],
   })
 );
 
@@ -51,15 +57,10 @@ function getClientKey(c: any): string {
 
 /** Return a 429 response with Retry-After header. */
 function tooManyRequests(c: any): Response {
+  c.header("Retry-After", "60");
   return c.json({ success: false, error: "Too many requests. Please slow down." }, 429);
 }
 
-/**
- * Generate a cryptographically random 8-character alphanumeric room code.
- * Character set: A-Z 0-9 (36 chars) → 36^8 ≈ 2.8 trillion combinations.
- * This replaces the former 6-digit numeric code (900K combinations) which was
- * trivially brute-forceable (BUG-003 fix).
- */
 function generateRoomCode(): string {
   const CHARSET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // 32 chars, no ambiguous I/O/0/1
   const bytes = crypto.getRandomValues(new Uint8Array(8));
@@ -68,30 +69,13 @@ function generateRoomCode(): string {
     .join("");
 }
 
-export function normalizeRoomCode(code: string): string {
-  const clean = (code || "").trim().toUpperCase();
+async function readBody(req: Request) {
+  const body: any = await req.json().catch(() => null);
+  return body && typeof body === "object" && !Array.isArray(body) ? body : null;
+}
 
-  // New format: 8-char alphanumeric (e.g. "AB3D7K9M")
-  if (/^[A-Z0-9]{8}$/.test(clean.replace(/-/g, ""))) {
-    return clean.replace(/-/g, "");
-  }
-
-  // Legacy format: 6-digit numeric (backward compatibility for existing rooms)
-  const digits = clean.replace(/\D/g, "");
-  if (digits.length === 6) {
-    return digits;
-  }
-
-  // Backwards compatibility for legacy WORD-1234 formats
-  const cleanLegacy = clean.replace(/[^A-Z0-9]/g, "");
-  if (cleanLegacy.length > 4) {
-    const word = cleanLegacy.slice(0, -4);
-    const num = cleanLegacy.slice(-4);
-    if (/^\d{4}$/.test(num)) {
-      return `${word}-${num}`;
-    }
-  }
-  return clean;
+function isIdentifier(value: unknown): value is string {
+  return typeof value === "string" && !!value.trim() && value.length <= 128;
 }
 
 // Fast WAN Connectivity Health Check Probe
@@ -102,24 +86,28 @@ app.get("/api/ping", (c) => {
 // REST: Synchronize & Register Offline Room with Cloudflare DO
 app.post("/api/room/sync", async (c) => {
   // Rate limit: 10 syncs/minute per IP
-  if (!checkRateLimit(getClientKey(c), 10, 60_000)) return tooManyRequests(c);
+  if (!checkRateLimit("sync:" + getClientKey(c), 10, 60_000)) return tooManyRequests(c);
 
-  const body = await c.req.json().catch(() => ({}));
-  let roomCode = body.roomCode;
-  if (!roomCode) {
-    return c.json({ success: false, error: "Room code is required" }, 400);
+  const body = await readBody(c.req.raw);
+  const roomCode = normalizeRoomCode(body?.roomCode);
+  if (!roomCode || !isIdentifier(body.hostKey) ||
+      (body.hostId != null && !isIdentifier(body.hostId)) ||
+      (body.type !== undefined && body.type !== "meet")) {
+    return c.json({ success: false, error: "Invalid offline meeting details" }, 400);
   }
-  roomCode = normalizeRoomCode(roomCode);
-  const hostKey = body.hostKey || crypto.randomUUID();
-  const hostId = body.hostId || null;
-  const type: RoomType = body.type || "meet";
-  const salt =
-    body.salt ||
-    Array.from(crypto.getRandomValues(new Uint8Array(8)))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-  const expiresInMinutes = 120;
-  const expiresAt = body.expiresAt || new Date(Date.now() + expiresInMinutes * 60000).toISOString();
+  const { hostKey, hostId } = body;
+  const type = "meet";
+  const now = Date.now();
+  const latest = now + 120 * 60000;
+  const expiry = body.expiresAt === undefined ? latest :
+    typeof body.expiresAt === "number" ? body.expiresAt :
+    typeof body.expiresAt === "string" ? Date.parse(body.expiresAt) : NaN;
+  if (!Number.isFinite(expiry) || expiry <= now) {
+    return c.json({ success: false, error: "Invalid or expired meeting" }, 400);
+  }
+  // A client timestamp cannot extend the two-hour server limit.
+  const expiresAt = new Date(Math.min(expiry, latest)).toISOString();
+  const salt = typeof body.salt === "string" && /^[0-9a-f]{16}$/i.test(body.salt) ? body.salt : undefined;
 
   const id = c.env.ROOM_DO.idFromName(roomCode);
   const stub = c.env.ROOM_DO.get(id);
@@ -140,17 +128,23 @@ app.post("/api/room/sync", async (c) => {
       })
     );
 
+    if (!syncRes.ok) {
+      const status = syncRes.status;
+      return c.json({ success: false, error: "Unable to synchronize meeting" },
+        status === 403 || status === 404 || status === 409 ? status : 500);
+    }
     const syncData: any = await syncRes.json();
+    if (!syncData.success) return c.json({ success: false, error: "Meeting sync failed" }, 500);
     return c.json({
       success: true,
       roomCode,
       type,
       expiresAt: syncData.expiresAt || expiresAt,
       salt: syncData.salt || salt,
-      hostId: syncData.hostId || hostId,
+      hostId: syncData.hostId ?? null,
     });
-  } catch (err: any) {
-    return c.json({ success: false, error: err.message || "Failed to sync room" }, 500);
+  } catch {
+    return c.json({ success: false, error: "Failed to sync room" }, 500);
   }
 });
 
@@ -159,28 +153,27 @@ app.post("/api/room/create", async (c) => {
   // Rate limit: 5 room creations/minute per IP (prevents room-spam DoS)
   if (!checkRateLimit(`create:${getClientKey(c)}`, 5, 60_000)) return tooManyRequests(c);
 
-  const body = await c.req.json().catch(() => ({}));
-  const type: RoomType = body.type || "timed";
-  const visibility: RoomVisibility = body.visibility || "private";
-  let expiresInMinutes = parseInt(body.expiresInMinutes || "30");
-
+  const body = await readBody(c.req.raw);
+  if (!body) return c.json({ success: false, error: "Expected a JSON object" }, 400);
+  const type: RoomType = body.type === undefined ? "timed" : body.type;
+  const visibility: RoomVisibility = body.visibility === undefined ? "private" : body.visibility;
   if (!["timed", "p2p", "meet"].includes(type)) {
     return c.json({ success: false, error: "Invalid room type" }, 400);
   }
-  if (!["private", "open"].includes(visibility)) {
-    return c.json({ success: false, error: "Invalid visibility" }, 400);
+  if (!["private", "open"].includes(visibility) || (type !== "timed" && visibility === "open")) {
+    return c.json({ success: false, error: "Only timed rooms can be open" }, 400);
   }
-  if (type === "p2p" || type === "meet") {
-    // P2P and Local Meet default to 2 hours authoritative DO alarm
-    expiresInMinutes = 120;
-  } else if (expiresInMinutes > 120 || expiresInMinutes <= 0) {
-    return c.json({ success: false, error: "Expiration must be between 15 minutes and 2 hours" }, 400);
+  const requested = body.expiresInMinutes === undefined ? 30 : body.expiresInMinutes;
+  const expiresInMinutes = type !== "timed" ? 120 :
+    typeof requested === "string" && /^\d+$/.test(requested) ? Number(requested) : requested;
+  if (!Number.isInteger(expiresInMinutes) || expiresInMinutes < 15 || expiresInMinutes > 120) {
+    return c.json({ success: false, error: "Expiration must be 15–120 whole minutes" }, 400);
   }
 
-  // Generate public Room Code or accept existing offline room code
-  const publicCode = (body.publicCode && /^[A-Za-z0-9\-]{4,12}$/.test(body.publicCode))
-    ? body.publicCode.toUpperCase()
-    : generateRoomCode();
+  const publicCode = body.publicCode === undefined ? generateRoomCode() : normalizeRoomCode(body.publicCode);
+  if (!publicCode || (body.hostKey !== undefined && !isIdentifier(body.hostKey))) {
+    return c.json({ success: false, error: "Invalid room code or host key" }, 400);
+  }
   const internalRoomId = crypto.randomUUID();
   const hostKey = body.hostKey || crypto.randomUUID();
   
@@ -212,6 +205,7 @@ app.post("/api/room/create", async (c) => {
       })
     );
 
+    if (initRes.status === 409) return c.json({ success: false, error: "Room code already in use" }, 409);
     const initData: any = await initRes.json();
     if (!initData.success) {
       return c.json({ success: false, error: "Failed to initialize room DO" }, 500);
@@ -224,7 +218,7 @@ app.post("/api/room/create", async (c) => {
       const shardId = c.env.MATCHMAKING_DO.idFromName(`shard-${shardNum}`);
       const shardStub = c.env.MATCHMAKING_DO.get(shardId);
 
-      await shardStub.fetch(
+      const registration = await shardStub.fetch(
         new Request("http://matchmaking/register", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -235,7 +229,17 @@ app.post("/api/room/create", async (c) => {
             expiresAt,
           }),
         })
-      );
+      ).catch(() => null);
+      if (!registration?.ok) {
+        // A failed registration must not strand the creator with an unknown active room.
+        // If a response was lost after registration, matchmaking prunes the stale entry.
+        await stub.fetch(new Request("http://room/internal-cancel-create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ internalRoomId }),
+        }));
+        return c.json({ success: false, error: "Unable to register open room. Please retry." }, 503);
+      }
     }
 
     return c.json({
@@ -246,76 +250,39 @@ app.post("/api/room/create", async (c) => {
       expiresAt,
       hostKey,
     });
-  } catch (err: any) {
-    return c.json({ success: false, error: err.message || "Failed to create room" }, 500);
+  } catch {
+    return c.json({ success: false, error: "Failed to create room" }, 500);
   }
 });
 
 // REST: Check Room Join Eligibility
 app.post("/api/room/join", async (c) => {
-  // Rate limit: 20 join attempts/minute per IP — prevents room-code brute-force (BUG-003)
-  if (!checkRateLimit(`join:${getClientKey(c)}`, 20, 60_000)) return tooManyRequests(c);
-
-  const body = await c.req.json().catch(() => ({}));
-  let roomCode = body.roomCode;
-  if (!roomCode) {
-    return c.json({ success: false, error: "Room code is required" }, 400);
+  const body = await readBody(c.req.raw);
+  const roomCode = normalizeRoomCode(body?.roomCode);
+  const sessionId = c.req.header("X-Session-ID");
+  const ip = getClientKey(c);
+  if (!roomCode || (sessionId !== undefined && !isIdentifier(sessionId))) {
+    if (!checkRateLimit(`invalid-join:${ip}`, 20)) return tooManyRequests(c);
+    return c.json({ success: false, error: "Invalid room or session" }, 400);
   }
-  roomCode = normalizeRoomCode(roomCode);
+  if (!allowAdmission("join", ip, roomCode, sessionId, roomCapacity("meet", c.env))) return tooManyRequests(c);
 
   const id = c.env.ROOM_DO.idFromName(roomCode);
   const stub = c.env.ROOM_DO.get(id);
 
   try {
-    const checkRes = await stub.fetch(new Request("http://room/internal-check-join", { method: "POST" }));
+    const checkRes = await stub.fetch(new Request("http://room/internal-check-join", {
+      method: "POST", headers: isIdentifier(sessionId) ? { "X-Session-ID": sessionId } : {},
+    }));
     if (checkRes.status === 404) {
-      if (body.hostKey) {
-        // Auto-provision room for creator who created it offline
-        const internalRoomId = crypto.randomUUID();
-        const expiresAt = new Date(Date.now() + 2 * 3600 * 1000).toISOString();
-        const salt = Array.from(crypto.getRandomValues(new Uint8Array(8)))
-          .map((b) => b.toString(16).padStart(2, "0"))
-          .join("");
-
-        await stub.fetch(
-          new Request("http://room/internal-create", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              internalRoomId,
-              publicCode: roomCode,
-              type: "meet",
-              visibility: "private",
-              expiresAt,
-              salt,
-              hostKey: body.hostKey,
-            }),
-          })
-        );
-
-        return c.json({
-          success: true,
-          roomCode: roomCode,
-          internalRoomId,
-          type: "meet",
-          expiresAt,
-          salt,
-          participantCount: 0,
-          hostId: null,
-        });
-      }
       return c.json({ success: false, error: "Room not found or has been destroyed" }, 404);
     }
 
+    if (!checkRes.ok) return c.json({ success: false, error: "Room lookup failed" }, 503);
     const checkData: any = await checkRes.json();
-    const capacityLimit =
-      checkData.type === "p2p"
-        ? parseInt(c.env.MAX_ROOM_CAPACITY_P2P || "12")
-        : checkData.type === "meet"
-        ? parseInt((c.env as any).MAX_ROOM_CAPACITY_MEET || "60")
-        : parseInt(c.env.MAX_ROOM_CAPACITY_TIMED || "50");
+    const capacityLimit = roomCapacity(checkData.type, c.env);
 
-    if (checkData.participantCount >= capacityLimit) {
+    if (!checkData.alreadyActive && checkData.participantCount >= capacityLimit) {
       return c.json({ success: false, error: `This room is full (${capacityLimit} max).` }, 403);
     }
 
@@ -336,22 +303,22 @@ app.post("/api/room/join", async (c) => {
 
 // REST / Beacon: Immediate Participant Departure
 app.post("/api/room/leave", async (c) => {
-  const body = await c.req.json().catch(() => ({}));
-  let roomCode = body.roomCode;
-  const sessionId = body.sessionId;
-  if (!roomCode || !sessionId) {
+  const body = await readBody(c.req.raw);
+  const roomCode = normalizeRoomCode(body?.roomCode);
+  const sessionId = body?.sessionId;
+  if (!roomCode || !isIdentifier(sessionId)) {
     return c.json({ success: false }, 400);
   }
-  roomCode = normalizeRoomCode(roomCode);
   const id = c.env.ROOM_DO.idFromName(roomCode);
   const stub = c.env.ROOM_DO.get(id);
-  await stub.fetch(
+  const left = await stub.fetch(
     new Request("http://room/internal-leave", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ sessionId }),
     })
-  ).catch(() => {});
+  ).catch(() => null);
+  if (!left?.ok) return c.json({ success: false, error: "Leave failed" }, 503);
   return c.json({ success: true });
 });
 
@@ -372,37 +339,29 @@ app.get("/api/matchmake", async (c) => {
     try {
       const matchRes = await shardStub.fetch(new Request("http://matchmaking/pop", { method: "POST" }));
       if (matchRes.status === 200) {
-        const matchData: any = await matchRes.json();
-        
-        // Atomically verify room DO is still active and has space
-        const roomDoId = c.env.ROOM_DO.idFromName(matchData.roomCode);
-        const roomStub = c.env.ROOM_DO.get(roomDoId);
-
-        const checkRes = await roomStub.fetch(new Request("http://room/internal-check-join", { method: "POST" }));
-        if (checkRes.status === 200) {
-          const checkData: any = await checkRes.json();
-          const capLimit = parseInt(c.env.MAX_ROOM_CAPACITY_TIMED || "50");
-          
-          if (checkData.participantCount < capLimit) {
-            // Successfully matched! Return room code and salt
+        const batch: any = await matchRes.json();
+        for (const match of batch.candidates || [batch]) {
+          const room = c.env.ROOM_DO.get(c.env.ROOM_DO.idFromName(match.roomCode));
+          const response = await room.fetch(new Request("http://room/internal-check-join", { method: "POST" }));
+          if (!response.ok && response.status !== 404) continue;
+          const current: any = response.ok ? await response.json() : null;
+          if (current && current.internalRoomId === match.internalRoomId &&
+              current.type === "timed" && current.visibility === "open") {
+            // Capacity can change again before upgrade. Keep a full room registered.
+            if (current.participantCount >= roomCapacity("timed", c.env)) continue;
             return c.json({
               success: true,
-              roomCode: matchData.roomCode,
-              internalRoomId: matchData.internalRoomId,
-              salt: matchData.salt,
-              expiresAt: matchData.expiresAt
+              roomCode: match.roomCode,
+              internalRoomId: current.internalRoomId,
+              salt: current.salt,
+              expiresAt: current.expiresAt,
             });
           }
+          await shardStub.fetch(new Request("http://matchmaking/remove", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ roomCode: match.roomCode, internalRoomId: match.internalRoomId }),
+          }));
         }
-        
-        // If room check failed or was full, delete stale registration inside matchmaking DO
-        await shardStub.fetch(
-          new Request("http://matchmaking/remove", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ roomCode: matchData.roomCode }),
-          })
-        );
       }
     } catch (err) {
       // Shard fetch failed, proceed to next shard
@@ -527,17 +486,17 @@ app.get("/api/ice-servers", async (c) => {
 
 // WebSocket Entrypoint: Upgrades connection and forwards directly to the corresponding Room DO
 app.get("/ws/room/:code", async (c) => {
-  // Rate limit: 10 new WebSocket connections/minute per IP (prevents connection flooding)
-  if (!checkRateLimit(`ws:${getClientKey(c)}`, 10, 60_000)) {
-    return c.text("Too many connection attempts. Please slow down.", 429);
-  }
-
+  const ip = getClientKey(c);
   const code = c.req.param("code");
   const normalizedCode = normalizeRoomCode(code);
   const sessionId = c.req.query("sessionId");
 
-  if (!sessionId) {
-    return c.text("Missing session parameter.", 400);
+  if (!normalizedCode || !isIdentifier(sessionId)) {
+    if (!checkRateLimit(`invalid-ws:${ip}`, 10)) return tooManyRequests(c);
+    return c.text("Invalid room or session parameter.", 400);
+  }
+  if (!allowAdmission("ws", ip, normalizedCode, sessionId, roomCapacity("meet", c.env))) {
+    return c.text("Too many connection attempts. Please slow down.", 429, { "Retry-After": "60" });
   }
 
   // Resolve target DO instance

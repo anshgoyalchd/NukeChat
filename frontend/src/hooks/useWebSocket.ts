@@ -10,6 +10,8 @@ interface UseWebSocketProps {
   onRoomNuked: () => void;
   onRoomExpired: () => void;
   backendUrl: string;
+  isMeet?: boolean;
+  hostKey?: string;
 }
 
 export const useWebSocket = ({
@@ -21,6 +23,8 @@ export const useWebSocket = ({
   onRoomNuked,
   onRoomExpired,
   backendUrl,
+  isMeet = false,
+  hostKey = "",
 }: UseWebSocketProps) => {
   const [isConnected, setIsConnected] = useState(false);
   const [isLocalDaemon, setIsLocalDaemon] = useState(false);
@@ -36,6 +40,7 @@ export const useWebSocket = ({
   const reconnectAttemptsCounter = useRef(0);
 
   const isMountedRef = useRef(true);
+  const generation = useRef(0);
 
   // Store callbacks in mutable refs to prevent reference changes from restarting the WebSocket
   const onMessageRef = useRef(onMessageReceived);
@@ -104,53 +109,58 @@ export const useWebSocket = ({
     return null;
   }, []);
 
-  const connect = useCallback(() => {
+  const connect = useCallback((preferCloud = false) => {
+    if (!isMountedRef.current) return;
+    const attempt = ++generation.current;
+    clearTimeout(reconnectTimeoutRef.current);
+    clearInterval(pingIntervalRef.current);
+    setIsConnected(false);
     if (wsRef.current) {
-      wsRef.current.close();
+      const previous = wsRef.current;
       wsRef.current = null;
+      previous.close();
     }
 
-    const hostKey =
-      (typeof localStorage !== "undefined" &&
-        localStorage.getItem(`nukechat_host_key_${roomCode}`)) ||
-      "";
-    const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
+    // Offline hosts register the room before useLocalMeet asks us to reconnect.
+    const offlineRoom = isMeet && localStorage.getItem(`nukechat_offline_meet_${roomCode}`) === "true";
+    const pendingSync = offlineRoom && hostKey;
+    const isOffline = !!pendingSync || (typeof navigator !== "undefined" && navigator.onLine === false);
 
     const setupSocket = (targetWsUrl: string, isLocal: boolean) => {
+      if (attempt !== generation.current) return;
       try {
         const ws = new WebSocket(targetWsUrl);
         wsRef.current = ws;
 
         ws.onopen = () => {
-          setIsConnected(true);
+          if (wsRef.current !== ws) return;
           setIsLocalDaemon(isLocal);
           setConnectionError(null);
           reconnectAttemptsCounter.current = 0;
           
-          // Start Heartbeat: PING every 40s
+          // Exercise the upstream path even for a passive viewer, then keep it alive.
           if (pingIntervalRef.current) clearInterval(pingIntervalRef.current);
-          pingIntervalRef.current = setInterval(() => {
-            if (ws.readyState === WebSocket.OPEN) {
+          const heartbeat = () => {
+            if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({ type: WsEventType.HEARTBEAT, senderId: sessionId, timestamp: Date.now(), payload: {} }));
             }
-          }, 40000);
+          };
+          heartbeat();
+          pingIntervalRef.current = setInterval(heartbeat, 40000);
         };
 
         ws.onmessage = (event) => {
+          if (wsRef.current !== ws) return;
           try {
             const envelope: WsEnvelope = JSON.parse(event.data);
 
-            // BUG-004 fix: capture the server-assigned publicId the first time we see
-            // our own ROOM_JOINED. The server includes selfPublicId only in the private
-            // copy sent to the joining client, so this is safe.
-            if (
-              envelope.type === WsEventType.ROOM_JOINED &&
-              (envelope.payload as any)?.selfPublicId &&
-              !selfPublicIdRef.current
-            ) {
-              const pid = (envelope.payload as any).selfPublicId as string;
+            // A reconnect may assign a new public ID. Ignore roster broadcasts for other users.
+            if (envelope.type === WsEventType.ROOM_JOINED && envelope.payload?.selfPublicId) {
+              const pid = envelope.payload.selfPublicId as string;
               selfPublicIdRef.current = pid;
               setSelfPublicId(pid);
+              setIsConnected(true);
+              if (!isLocal && offlineRoom) localStorage.removeItem(`nukechat_offline_meet_${roomCode}`);
             }
 
             if (envelope.type === "ROOM_NUKED") {
@@ -168,14 +178,23 @@ export const useWebSocket = ({
         };
 
         ws.onclose = (event) => {
+          if (wsRef.current !== ws) return;
+          wsRef.current = null;
           setIsConnected(false);
           clearInterval(pingIntervalRef.current);
           
           if (!isMountedRef.current) return;
-          if (event.code === 1000 || event.reason === "Clean Close" || event.reason === "ROOM_NUKED" || event.reason === "ROOM_EXPIRED") {
+          if (event.reason === "ROOM_NUKED" || event.reason === "ROOM_EXPIRED") {
+            if (event.reason === "ROOM_NUKED") onNukeRef.current();
+            else onExpireRef.current();
+            return;
+          }
+          if (event.code === 1000 || event.code >= 4000) {
+            setConnectionError(event.reason === "Session Replaced" ? "This session opened in another tab." : "The room connection closed.");
             return;
           }
 
+          setConnectionError("Connection interrupted. Retrying…");
           const delay = Math.min(500 * Math.pow(1.3, Math.min(reconnectAttemptsCounter.current, 5)), 3000);
           reconnectAttemptsCounter.current += 1;
           
@@ -186,6 +205,7 @@ export const useWebSocket = ({
         };
 
         ws.onerror = () => {
+          if (wsRef.current !== ws) return;
           setIsConnected(false);
         };
       } catch (err: any) {
@@ -197,14 +217,15 @@ export const useWebSocket = ({
     };
 
     // If offline or if connection has previously failed, probe local daemon first
-    if (isOffline || reconnectAttemptsCounter.current >= 1) {
+    if (isMeet && (isOffline || (!preferCloud && (offlineRoom || reconnectAttemptsCounter.current >= 1)))) {
       probeLocalDaemon().then((localDaemonOrigin) => {
+        if (attempt !== generation.current) return;
         if (localDaemonOrigin) {
           const localWsBase = localDaemonOrigin.replace(/^http/, "ws");
           const localWsUrl = `${localWsBase}/ws/room/${roomCode}?sessionId=${sessionId}&identity=${encodeURIComponent(
             identityName
           )}&avatar=${encodeURIComponent(avatarUrl)}${hostKey ? `&hostKey=${encodeURIComponent(hostKey)}` : ""}`;
-          setupSocket(localWsUrl, true);
+          setupSocket(hostKey ? localWsUrl + "&isHost=true" : localWsUrl, true);
           return;
         }
 
@@ -227,11 +248,12 @@ export const useWebSocket = ({
       identityName
     )}&avatar=${encodeURIComponent(avatarUrl)}${hostKey ? `&hostKey=${encodeURIComponent(hostKey)}` : ""}`;
     setupSocket(cloudWsUrl, false);
-  }, [roomCode, sessionId, identityName, avatarUrl, backendUrl, probeLocalDaemon]);
+  }, [roomCode, sessionId, identityName, avatarUrl, backendUrl, probeLocalDaemon, isMeet, hostKey]);
 
   // Immediately reconnect when network connectivity returns
   useEffect(() => {
     const handleOnline = () => {
+      if (isMeet) return; // useLocalMeet coordinates WAN recovery after room sync.
       console.log("[WebSocket] Network restored, reconnecting immediately...");
       reconnectAttemptsCounter.current = 0;
       connect();
@@ -240,12 +262,12 @@ export const useWebSocket = ({
     return () => {
       window.removeEventListener("online", handleOnline);
     };
-  }, [connect]);
+  }, [connect, isMeet]);
 
   const bcRef = useRef<BroadcastChannel | null>(null);
 
   useEffect(() => {
-    if (typeof BroadcastChannel !== "undefined") {
+    if (isMeet && typeof BroadcastChannel !== "undefined") {
       const bc = new BroadcastChannel(`nukechat_room_bc_${roomCode}`);
       bcRef.current = bc;
       bc.onmessage = (event) => {
@@ -253,7 +275,11 @@ export const useWebSocket = ({
           const envelope: WsEnvelope = event.data;
           // BUG-004: filter out our own BC messages using selfPublicId when available
           const myId = selfPublicIdRef.current || sessionId;
-          if (envelope && envelope.senderId !== myId) {
+          if (wsRef.current?.readyState === WebSocket.OPEN || !envelope || envelope.senderId === myId) return;
+          if (envelope.type === WsEventType.SIGNAL && envelope.payload?.targetId !== myId) return;
+          if (envelope.type === WsEventType.MESSAGE_SENT) {
+            onMessageRef.current({ ...envelope, type: WsEventType.MESSAGE_BROADCAST });
+          } else {
             onMessageRef.current(envelope);
           }
         } catch (e) {
@@ -263,7 +289,7 @@ export const useWebSocket = ({
 
       // Announce presence so offline peers / host on local tabs or device detect us immediately
       const announceTimer = setTimeout(() => {
-        if (bcRef.current) {
+        if (bcRef.current && wsRef.current?.readyState !== WebSocket.OPEN) {
           const myId = selfPublicIdRef.current || sessionId;
           bcRef.current.postMessage({
             type: "PEER_ANNOUNCE",
@@ -279,11 +305,15 @@ export const useWebSocket = ({
 
       return () => {
         clearTimeout(announceTimer);
+        if (wsRef.current?.readyState !== WebSocket.OPEN) {
+          const id = selfPublicIdRef.current || sessionId;
+          bc.postMessage({ type: WsEventType.PEER_LEFT, senderId: id, timestamp: Date.now(), payload: { participantId: id } });
+        }
         bc.close();
         bcRef.current = null;
       };
     }
-  }, [roomCode, sessionId, identityName, avatarUrl]);
+  }, [roomCode, sessionId, identityName, avatarUrl, isMeet]);
 
   const sendMessage = useCallback((type: string, payload: any) => {
     // BUG-004 fix: use selfPublicId as senderId when available so the server and
@@ -300,28 +330,22 @@ export const useWebSocket = ({
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       try {
         wsRef.current.send(JSON.stringify(envelope));
+        return true;
       } catch (e) {}
     }
 
-    // 2. Broadcast via BroadcastChannel for 0 KB local / multi-tab offline peer discovery & signaling
+    // Offline Meet fallback only. Do not duplicate cloud/daemon signals or votes across tabs.
     if (bcRef.current) {
       try {
         bcRef.current.postMessage(envelope);
+        return true;
       } catch (e) {}
     }
+    return false;
   }, [sessionId]);
 
   const closeAll = () => {
-    if (bcRef.current) {
-      try {
-        bcRef.current.postMessage({
-          type: WsEventType.PEER_LEFT,
-          senderId: sessionId,
-          timestamp: Date.now(),
-          payload: { participantId: sessionId },
-        });
-      } catch (e) {}
-    }
+    generation.current++;
     if (wsRef.current) {
       try {
         if (wsRef.current.readyState === WebSocket.OPEN) {
@@ -352,12 +376,13 @@ export const useWebSocket = ({
     };
   }, [connect]);
 
+  const reconnect = useCallback(() => connect(true), [connect]);
   return {
     isConnected,
     isLocalDaemon,
     connectionError,
     sendMessage,
-    reconnect: connect,
+    reconnect,
     selfPublicId,
   };
 };

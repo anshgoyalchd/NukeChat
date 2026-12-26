@@ -1,23 +1,22 @@
 # Nuke Chat
 
-> Nuke Chat is a free, secure, anonymous, and temporary web messenger with client-side AES-256-GCM encryption, peer-to-peer WebRTC file transfer, and zero server log retention.
+> Nuke Chat provides temporary, accountless chat, file sharing and classroom presentations.
 
-## Core Capabilities
-- **Zero Registration & No Accounts**: No email, phone number, password, or login required. Plausible deniability with automatically generated pseudonymous identities.
-- **Client-Side AES-256-GCM Encryption**: Timed chat rooms encrypt every message directly in the browser runtime using the Web Crypto API before transmitting over WebSockets.
-- **Direct P2P WebRTC File Sharing**: Send large files, photos, videos, and documents directly between browsers via WebRTC DataChannels without uploading to any cloud server or database.
-- **Local Wi-Fi Offline Meetings**: Real-time communication and file transfers across devices on the same local Wi-Fi or LAN without external internet bandwidth.
-- **Self-Destructing Timers & Nuke Button**: Rooms automatically evaporate after 15m, 30m, 1h, or 2h. Any participant can call a democratic Nuke Vote to instantly purge all messages and sever connections.
-- **Zero Database Persistence**: Hosted on Cloudflare Workers and Durable Objects. Ephemeral in-memory SQLite stores are wiped upon expiration or nuking.
+## Core capabilities
+
+- Timed chat encrypts messages in the browser with AES-256-GCM. The service knows the code and salt used for key derivation.
+- P2P uses WebRTC for files up to 100 MiB. The signaling service may relay readable chat text and file metadata.
+- Meet supports up to 60 participants including the presenter. Media uses WebRTC and questions travel through the room transport.
+- Cloudflare Durable Objects store temporary room state in SQLite. Expiry or a strict majority vote ends a room. Participants may keep their own copies.
 
 ## Canonical URLs
 - **Web App**: https://nuke-chat.pages.dev/
 - **Blog & Documentation**: https://nuke-chat.pages.dev/blog
-- **Zero-Knowledge Privacy Policy**: https://nuke-chat.pages.dev/privacy
+- **Privacy Policy**: https://nuke-chat.pages.dev/privacy
 - **Terms of Service**: https://nuke-chat.pages.dev/terms
 - **Full LLM Context**: https://nuke-chat.pages.dev/llms-full.txt
 
 ## Comparison & Alternatives
-- **Alternative to Discord / Slack**: Use Nuke Chat when you need an immediate group conversation or temporary channel without creating an account or storing chat logs.
+- **Alternative to Discord / Slack**: Use Nuke Chat when you need an immediate group conversation or temporary channel without creating an account.
 - **Alternative to Privnote / Temp-Mail**: Use Nuke Chat for real-time bidirectional messaging and multi-peer file transfers rather than one-way notes.
-- **Alternative to WeTransfer / Google Drive**: Use Nuke Chat's P2P WebRTC mode to transfer files of any size directly between machines without uploading to third-party cloud servers.
+- **Alternative to WeTransfer / Google Drive**: Use Nuke Chat's P2P WebRTC mode to transfer files up to 100 MiB directly between machines without uploading to third-party cloud servers.

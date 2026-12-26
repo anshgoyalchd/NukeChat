@@ -88,7 +88,7 @@ const blogIndexBody = `
     <header style="text-align: center; margin-bottom: 48px;">
       <p style="text-transform: uppercase; font-size: 11px; font-weight: 800; letter-spacing: 1px; color: #f43f5e; margin-bottom: 8px;">💥 Nuke Chat Blog</p>
       <h1 style="font-size: 36px; font-weight: 900; color: #0f172a; margin-bottom: 12px; letter-spacing: -0.5px;">Technical Blog &amp; Privacy Resources</h1>
-      <p style="font-size: 15px; color: #64748b; max-width: 600px; margin: 0 auto; line-height: 1.5;">Guides, architectural deep dives, and tutorials on WebRTC peer-to-peer networks, client-side AES-GCM encryption, and zero-log privacy architecture.</p>
+      <p style="font-size: 15px; color: #64748b; max-width: 600px; margin: 0 auto; line-height: 1.5;">Guides, architectural deep dives, and tutorials on WebRTC peer-to-peer networks, client-side AES-GCM encryption, and temporary room storage.</p>
     </header>
     <section style="display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 24px;">
       ${BLOG_POSTS.map(p => `
@@ -151,7 +151,7 @@ BLOG_POSTS.forEach(p => {
         ${sectionsHtml}
       </div>
       <footer style="margin-top: 48px; border-top: 1px solid #e2e8f0; padding-top: 32px; text-align: center;">
-        <p style="font-size: 14px; color: #64748b; margin-bottom: 16px;">Enjoying zero-knowledge communication? Try Nuke Chat now.</p>
+        <p style="font-size: 14px; color: #64748b; margin-bottom: 16px;">Looking for temporary chat? Try Nuke Chat now.</p>
         <a href="/" style="display: inline-block; background: #6366f1; color: #ffffff; padding: 12px 24px; border-radius: 999px; font-size: 13px; font-weight: 700; text-decoration: none;">Launch Nuke Chat →</a>
       </footer>
     </article>
@@ -199,13 +199,13 @@ console.log(`[prerender] Generated ${BLOG_POSTS.length} article pages.`);
 const privacyBody = `
   <main style="max-width: 760px; margin: 0 auto; padding: 40px 20px; font-family: Inter, system-ui, sans-serif;">
     <nav style="margin-bottom: 24px;"><a href="/" style="font-size: 12px; font-weight: 700; color: #6366f1; text-decoration: none;">← Return Home</a></nav>
-    <h1 style="font-size: 32px; font-weight: 900; color: #0f172a; margin-bottom: 16px;">Zero-Knowledge Privacy Policy</h1>
-    <p style="font-size: 15px; line-height: 1.7; color: #334155;">Nuke Chat is architected from the ground up to collect zero personal data. We do not require account registration, passwords, email addresses, or phone numbers. Timed messages are encrypted client-side with AES-256-GCM. Peer-to-peer file transfers travel directly between browsers via WebRTC without touching our servers. All chat rooms and messages permanently evaporate upon room expiration or when nuked.</p>
+    <h1 style="font-size: 32px; font-weight: 900; color: #0f172a; margin-bottom: 16px;">Privacy Policy</h1>
+    <p style="font-size: 15px; line-height: 1.7; color: #334155;">Nuke Chat requires no account. The service uses connection addresses for rate limiting and manages temporary room data. Timed messages are encrypted in the browser using a room code and salt known to the service. Meet questions, P2P text and file offers can pass through the signaling server. File contents travel over WebRTC.</p>
   </main>
 `;
 const privacyHtml = replaceMeta(template, {
   title: 'Privacy Policy | Nuke Chat',
-  description: 'Read Nuke Chat zero-knowledge privacy policy. We do not collect, request, or store any personal data, IP addresses, or message logs.',
+  description: 'Learn how Nuke Chat processes connection data, messages and temporary files.',
   canonical: 'https://nuke-chat.pages.dev/privacy/',
   ogType: 'website',
   bodyContent: privacyBody
@@ -222,7 +222,7 @@ const termsBody = `
 `;
 const termsHtml = replaceMeta(template, {
   title: 'Terms of Service | Nuke Chat',
-  description: 'Read Nuke Chat terms of service. Ephemeral, self-destructing rooms with client-side encryption and zero database retention.',
+  description: 'Read Nuke Chat terms for temporary rooms, browser-side encryption and responsible use.',
   canonical: 'https://nuke-chat.pages.dev/terms/',
   ogType: 'website',
   bodyContent: termsBody

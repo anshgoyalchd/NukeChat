@@ -1,65 +1,30 @@
-# Testing Strategy
+# Local regression checks
 
-Nuke Chat maintains high code reliability through a combination of unit tests, integration tests, and end-to-end (E2E) browser automation tests.
+Use Node 24, the root workspace dependencies and an installed Chrome. The tests use synthetic rooms and temporary storage. Run these from the repository root.
 
----
+| Command | What it runs |
+|---|---|
+| `npm test` | Vitest backend and frontend suites followed by Node tests for the LAN daemon, service worker and simulator. SQLite tests use Node's built-in SQLite module. |
+| `npm run typecheck` | TypeScript checks for the Worker, main web app and standalone Meet client. |
+| `npm run test:worker` | Disposable Miniflare Worker on loopback. One presenter and 50 students join a Meet through HTTP and WebSocket, then reconnect together, exchange messages and vote. No existing server required. |
+| `npm run test:browser` | Puppeteer with isolated Chrome contexts, synthetic camera, loopback Worker and in-memory Vite build on port 4173. Set `CHROME_PATH` if Chrome is outside the default Windows location. |
+| `npm run test:browser -- P2P --large` | Includes a 100 MiB transfer. Allow extra memory, temporary storage and time for the browser to assemble and compare the bytes. |
 
-## 1. Test Levels
+The classroom test checks signaling and room state. It does not stream 50 camera feeds. The standalone simulator commands expect an existing server and are separate from the isolated Worker test.
 
-### Unit Tests
-* **Identity Generator**: Validates the name combination logic and pastel avatar generation rules.
-* **Room Codes**: Assures sufficient entropy and validates rate limiting filters.
-* **WebCrypto Helpers**: Validates that ciphertext output is random and encryption/decryption cycles are lossless.
+To include the 100 MiB transfer in a complete Chrome run, use `npm run test:browser -- . --large`. The transfer test reports progress and fails after 45 seconds without a percentage change or six minutes total. It compares all 104,857,600 bytes after the receiver reports a checksum match.
 
-### Integration Tests
-* **Room Lifecycle**: Verifies room initialization, transition from `CREATING` to `ACTIVE`, and natural expiration.
-* **Nuke Threshold Algorithm**:
-  - 2 out of 4 participants voting = `50%` -> Room active.
-  - 3 out of 4 participants voting = `75%` -> Room nuked.
-  - 1 out of 2 participants voting = `50%` -> Room active.
-  - 2 out of 2 participants voting = `100%` -> Room nuked.
-* **Zero Member Destruction**: Validates that once the `participants` active count hits 0, SQLite tables are wiped.
+For recorded results, limitations and regression references see [the audit report](SOFTWARE_AUDIT_REPORT.md).
 
-### End-to-End (E2E) Browser Automation
-E2E tests are implemented with **Playwright** to test multi-browser client interactions:
-* **The One Room Rule**: Tests that open tabs lock out alternative joins/creation.
-* **P2P File Transfer**: Validates file chunking, WebRTC DataChannel flow, IndexedDB storage, and client reassembly.
-* **Nuke Animation**: Triggers a nuke and checks that the explosion canvas renders before redirecting to the Home screen.
-
----
-
-## 2. Test Execution Commands
-
-### Unit & Integration (Vitest)
-```bash
-# Test backend routes and Durable Object mock database
-cd backend
-npm run test
-
-# Test frontend utility hooks and state management
-cd frontend
-npm run test
-```
-
-### End-to-End Integration (Playwright)
-```bash
-# Make sure local development environments are active first
-# Terminal 1: cd backend && npm run dev
-# Terminal 2: cd frontend && npm run dev
-
-# Run Playwright tests
-npx playwright test
-```
-
----
-
-## 3. Test Cases (Acceptance Matrix)
+## Acceptance examples
 
 | Test Case ID | Description | Expected Outcome |
 |---|---|---|
 | `TC-001` | Browser A creates timed room, Browser B joins. | Realtime text communication works, DB stores encrypted data. |
-| `TC-002` | Last active member closes the tab/leaves. | DO executes deletion alarm, SQLite database is wiped. |
+| `TC-002` | Last active member closes the tab/leaves. | The room closes after reconnect and empty-room grace, or at its earlier expiry. |
 | `TC-003` | Open room registered in matchmaking shard. | Selecting "Random Chat" assigns user to the open room. |
 | `TC-004` | 12 users are in a P2P room. User 13 attempts join. | Join is rejected with "Room is Full" message. |
 | `TC-005` | 3 out of 4 users tap "NUKE CHAT". | Nuke triggers, explosion screen plays, all users disconnected. |
 | `TC-006` | User A is in Room A, tries to join Room B. | Join is rejected due to One Room Rule session lock. |
+| `TC-007` | One presenter and 50 students on one IP connect and immediately reconnect. | Exactly 51 distinct IDs, same presenter and threshold of 26. |
+| `TC-008` | File bytes differ from the declared checksum. | No download link is shown. A clean retry can complete. |

@@ -43,7 +43,7 @@ export const BLOG_POSTS: BlogPost[] = [
       },
       {
         type: 'quote',
-        text: 'By bypassing intermediate servers entirely, WebRTC guarantees that your data is never uploaded, cached, or logged in transit. Payloads move directly from your device\'s network interface to your friend\'s.'
+        text: 'WebRTC carries file bytes between browsers. Depending on connectivity, an encrypted connection can run through a TURN relay. Our signaling service handles connection setup and may receive file offers.'
       },
       {
         type: 'heading',
@@ -51,7 +51,7 @@ export const BLOG_POSTS: BlogPost[] = [
       },
       {
         type: 'paragraph',
-        text: 'In Nuke Chat\'s P2P rooms, we construct a full mesh network. When you join a room, a brief signaling phase occurs via WebSockets to introduce participants. Once the direct peer-to-peer connection is negotiated, the WebSocket connection goes silent, and all chat payloads and file transfers move exclusively through WebRTC DataChannels.'
+        text: 'Each pair in a P2P room tries to open a WebRTC DataChannel. The room WebSocket remains open for coordination. If the channel is unavailable, the server can relay readable text and file offers. The file itself waits for a working channel.'
       },
       {
         type: 'heading',
@@ -89,7 +89,7 @@ dataChannel.onmessage = (event) => {
       },
       {
         type: 'paragraph',
-        text: 'WebRTC Mesh represents a massive paradigm shift in privacy. With Nuke Chat\'s P2P mode, files and conversations exist strictly in the memory of the participating devices. The moment you close the tab, the room vanishes from the face of the internet, leaving absolutely zero trace.'
+        text: 'Before sharing, check who is in the room. A recipient can keep a copy after either of you leaves. Received file data may also remain in browser storage if cleanup cannot finish.'
       }
     ]
   },
@@ -107,7 +107,7 @@ dataChannel.onmessage = (event) => {
       },
       {
         type: 'paragraph',
-        text: 'Most messaging platforms encrypt data "in transit" (using HTTPS) but decrypt it once it reaches their servers. This means the server owner has full visibility into your chats. True privacy requires client-side encryption (E2EE), where messages are encrypted on your device before being sent, and decrypted only on the recipient\'s device. The server only sees unreadable ciphertext.'
+        text: 'Browser-side encryption determines where the message is encrypted. To understand who can read the content, also check who has the information needed to derive the key.'
       },
       {
         type: 'heading',
@@ -123,7 +123,7 @@ dataChannel.onmessage = (event) => {
       },
       {
         type: 'paragraph',
-        text: 'In Nuke Chat, the server does not store encryption keys. The key is derived directly inside your browser using the Web Crypto API, combining the unique Room Code (which acts as a shared secret) and a random salt generated during room creation. Since the room code is in the URL hash (which is never sent to the server), the server has no way of reading your messages.'
+        text: 'In a timed room your browser combines the room code and the salt returned by the room service. The join request includes the code even when you opened a hash link. The service therefore has both inputs.'
       },
       {
         type: 'heading',
@@ -175,7 +175,7 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'paragraph',
-        text: 'By harnessing the browser\'s native Web Crypto API, Nuke Chat delivers military-grade encryption with zero performance overhead or external package bloat, securing your temporary conversations reliably.'
+        text: 'The browser performs encryption before sending timed messages. You still need to trust the service with the key inputs and other participants with what they see.'
       }
     ]
   },
@@ -185,7 +185,7 @@ async function encryptMessage(text, keyMaterial, salt) {
     date: 'August 19, 2026',
     readTime: '4 min read',
     category: 'Architecture',
-    description: 'Explore the benefits of building temporary chat tools on Cloudflare serverless edge nodes and memory-transient Durable Objects with SQLite databases.',
+    description: 'See how Workers route traffic to room-specific SQLite storage and how expiry removes live records.',
     sections: [
       {
         type: 'heading',
@@ -205,15 +205,15 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'quote',
-        text: 'Durable Objects guarantee that all users in a specific chat room connect to the exact same physical in-memory instance, which runs a private SQLite database stored inside that object\'s transient state storage.'
+        text: 'The Worker routes a room code to its Durable Object. The object uses SQLite to track participants, votes, deadlines and, in timed rooms, encrypted messages.'
       },
       {
         type: 'heading',
-        text: 'Wiping Data by Hibernating Objects'
+        text: 'What Triggers Cleanup'
       },
       {
         type: 'paragraph',
-        text: 'When a Nuke Chat room expires, the Durable Object deletes its local SQLite records and shuts down. Because there is no central database or physical disk backing the Durable Object, the data is permanently, irreversibly erased from Cloudflare\'s server memory. It literally ceases to exist.'
+        text: 'The application explicitly removes the live room tables at expiry or after a majority vote. Hibernation alone does not remove stored records. Cleanup cannot reach files saved by participants.'
       },
       {
         type: 'heading',
@@ -223,7 +223,7 @@ async function encryptMessage(text, keyMaterial, salt) {
         type: 'list',
         items: [
           'Zero Maintenance: No servers to patch, databases to scale, or backups to manage.',
-          'Instant Deletion: No residual data left on disks. Deletion is immediate and absolute.',
+          'Room deadlines let the application bound the lifetime of active history.',
           'Zero Cost Idle: Durable Objects hibernate when inactive. Under Cloudflare\'s free tier, you pay absolutely nothing when rooms are empty.'
         ]
       },
@@ -243,7 +243,7 @@ async function encryptMessage(text, keyMaterial, salt) {
     date: 'August 21, 2026',
     readTime: '3 min read',
     category: 'Privacy',
-    description: 'Learn how browser-to-browser P2P file sharing allows you to transfer sensitive documents, photos, and videos without size limits or third-party cloud uploads.',
+    description: 'Share files up to 100 MiB with another browser using WebRTC. Learn what the signaling service and recipients can see.',
     sections: [
       {
         type: 'heading',
@@ -263,7 +263,7 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'quote',
-        text: 'In P2P sharing, there is no file size limit because the file is never stored on a server. It streams directly between your devices in real-time, removing size limits and storage costs.'
+        text: 'Nuke Chat limits each file to 100 MiB. The sender must stay connected. Both browsers need memory for the transfer and the receiver also needs local storage.'
       },
       {
         type: 'heading',
@@ -271,7 +271,7 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'paragraph',
-        text: 'Nuke Chat\'s P2P room mode makes this process incredibly simple. You create a room, share the room code, drag-and-drop your file, and it starts streaming directly to the other participants\' browsers. The moment they close their tab, the file is saved locally to their device, and no copy remains anywhere else on the web.'
+        text: 'Create a P2P room and invite your recipient. Select a file and wait for the recipient to request it. The sender keeps the original open and the recipient chooses whether to save the download.'
       },
       {
         type: 'heading',
@@ -279,7 +279,7 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'paragraph',
-        text: 'Because the connection is negotiated directly between your browsers, the file contents never touch our signaling servers. Furthermore, WebRTC connections are encrypted by default using DTLS (Datagram Transport Layer Security) and SRTP, securing your data from third-party network interception or ISP sniffing.'
+        text: 'WebRTC carries the file bytes. The offer can pass through the signaling server and includes a file name, size, type and checksum. Current clients compare the reassembled bytes with the offered checksum before displaying a download link.'
       },
       {
         type: 'heading',
@@ -287,7 +287,7 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'paragraph',
-        text: 'Sharing files shouldn\'t mean giving up ownership. By switching to browser-native P2P file sharing, you take control of your data, bypass cloud storage limitations, and keep your files completely private.'
+        text: 'Share files only with participants you trust. Leaving a room cannot recall files they have saved.'
       }
     ]
   },
@@ -318,7 +318,7 @@ async function encryptMessage(text, keyMaterial, salt) {
       {
         type: 'list',
         items: [
-          'Nuke Chat: Offers both Timed E2EE rooms and direct P2P mesh file sharing, complete with a majority-voted "Nuke" command that instantly wipes all database records and client cache.',
+          'Nuke Chat offers temporary timed rooms, P2P file sharing and majority voting to close the room.',
           'Hack.chat: An ultra-minimalist, developer-centric chat room. You choose a room name in the URL (e.g. hack.chat/?room), which acts as the channel. Extremely fast but lacks encryption by default.',
           'Tlk.io: A simple, embeddable web chat room. Great for quick public group conversations, but does not provide end-to-end encryption or self-destructing file transfers.'
         ]
@@ -329,7 +329,7 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'paragraph',
-        text: 'Unlike public chat rooms that store logs on their servers, Nuke Chat combines accountless identity with client-side encryption. Your messages are encrypted using browser-native AES-GCM, meaning not even our servers can read your logs.'
+        text: 'Nuke Chat allows accountless entry. The browser encrypts timed messages before transmission. The room service has the code and salt used for that encryption.'
       },
       {
         type: 'heading',
@@ -343,11 +343,11 @@ async function encryptMessage(text, keyMaterial, salt) {
   },
   {
     slug: 'why-zero-logs-database-retention',
-    title: 'Why We Built a Chat App with Zero Server Logs or Database Retention',
+    title: 'What Happens to Temporary Room Data',
     date: 'August 21, 2026',
     readTime: '3 min read',
     category: 'Philosophy',
-    description: 'Explore why data retention is a security liability and how Nuke Chat is architected to operate with zero logs, zero user retention, and complete anonymity.',
+    description: 'Follow room data from creation through reconnection, expiry and local cleanup.',
     sections: [
       {
         type: 'heading',
@@ -359,11 +359,11 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'heading',
-        text: 'Zero Logs by Design'
+        text: 'What a Room Stores'
       },
       {
         type: 'paragraph',
-        text: 'Nuke Chat was engineered from day one to store absolutely nothing. We do not use persistent databases. Instead, chat rooms run entirely in serverless in-memory SQLite databases embedded in Cloudflare Durable Objects. The moment the room timer hits zero or the last user leaves, the database instance is physically deleted from the edge node memory.'
+        text: 'Room state lives in SQLite-backed Durable Objects. Temporary records let participants reconnect and recover recent timed messages. When the last participant disconnects, a short reconnect period and an empty-room grace period can apply before the original deadline.'
       },
       {
         type: 'heading',
@@ -371,7 +371,7 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'paragraph',
-        text: 'If you need to leave instantly, any participant can trigger a Nuke Vote. When the vote passes, a script wipes the active room\'s memory, clears your browser cache, severs WebSocket connections, and renders a nuclear blast animation across all screens. Your data is permanently gone, with zero possibility of recovery.'
+        text: 'A strict majority vote ends the room. The app removes live room records and asks connected browsers to clear cached files. Recipient copies, disconnected devices and provider records remain outside that process.'
       },
       {
         type: 'heading',
@@ -379,7 +379,7 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'paragraph',
-        text: 'Privacy-first tools require privacy-first architecture. By combining client-side cryptography with serverless edge databases, Nuke Chat proves that robust privacy can be built without heavy, expensive, or permanent server infrastructure.'
+        text: 'When a conversation needs a time limit, choose the shortest useful duration. Assume anyone present can keep what you share.'
       }
     ]
   },
@@ -389,7 +389,7 @@ async function encryptMessage(text, keyMaterial, salt) {
     date: 'August 21, 2026',
     readTime: '3 min read',
     category: 'Security',
-    description: 'A complete, step-by-step guide on how to secure your online chat sessions using browser-native end-to-end encryption without downloading any apps.',
+    description: 'Use browser-side encryption in timed rooms and understand what the service can see.',
     sections: [
       {
         type: 'heading',
@@ -397,7 +397,7 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'paragraph',
-        text: 'Every day, millions of private messages are intercepted, leaked, or scanned by ISPs and tech companies. Standard chat messages travel across the internet in plaintext or are encrypted only in transit, meaning the server owner holds the keys. To ensure true privacy, you must use end-to-end encryption (E2EE), where keys never leave your device.'
+        text: 'In a timed room, your browser encrypts a message before it travels over the WebSocket. The room service knows the code and salt needed to derive the same key.'
       },
       {
         type: 'heading',
@@ -416,7 +416,7 @@ async function encryptMessage(text, keyMaterial, salt) {
         items: [
           'Open Nuke Chat and click "Create Room".',
           'Choose the "Timed Chat" room type. This enables server-authoritative encrypted text chat.',
-          'Share the generated room code with your recipient. The room code forms part of the secret key derivation.',
+          'Share the generated code only with the people you want to invite. Anyone with it can request entry.',
           'Type and send your messages. Your browser automatically encrypts them before they are sent over WebSockets.'
         ]
       },
@@ -536,7 +536,7 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'paragraph',
-        text: 'Symmetric encryption uses a single shared secret key to both encrypt and decrypt messages. In Nuke Chat, this key is derived from the unique room code and a salt value, ensuring that only users who have the room code can decrypt the messages.'
+        text: 'Each participant derives the same symmetric key from the room code and salt. The service knows both values.'
       },
       {
         type: 'heading',
@@ -548,11 +548,11 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'heading',
-        text: 'The Server is Blind'
+        text: 'What the Service Receives'
       },
       {
         type: 'paragraph',
-        text: 'Because the encryption and decryption processes occur entirely within the clients\' JavaScript runtimes, the Cloudflare Worker server only receives and relays base64-encoded encrypted payloads. Even if our database or server is compromised, the attacker only sees scrambled text without the keys to decrypt it.'
+        text: 'Timed messages arrive as hex-encoded ciphertext and a nonce, accompanied by metadata. The room service also processes the room code and salt, so the encryption does not exclude it from the conversation.'
       },
       {
         type: 'heading',
@@ -560,7 +560,7 @@ async function encryptMessage(text, keyMaterial, salt) {
       },
       {
         type: 'paragraph',
-        text: 'By executing cryptographic operations on the client-side, AES-GCM guarantees absolute mathematical privacy for your conversations.'
+        text: 'Consider who can access the key inputs when choosing a room for a particular conversation.'
       }
     ]
   },
@@ -570,16 +570,16 @@ async function encryptMessage(text, keyMaterial, salt) {
     date: 'October 15, 2026',
     readTime: '3 min read',
     category: 'Features',
-    description: 'Explore how Nuke Chat\'s random matchmaking instantly connects strangers without revealing identity, creating spontaneous encrypted conversations.',
+    description: 'Learn how Random Match finds open timed rooms and what participants can see.',
     sections: [
       { type: 'heading', text: 'The Problem with Knowing Too Much' },
-      { type: 'paragraph', text: 'Traditional chat apps require you to search for users by username or phone number, instantly exposing your real identity. Nuke Chat\'s random matchmaking solves this by pairing strangers automatically using a server-side queue — no names, no profiles, no history.' },
-      { type: 'heading', text: 'How the Queue Works' },
-      { type: 'paragraph', text: 'When you click "Random Match", your session ID joins a server-side queue. The backend polls for a matching session every 3 seconds. Once two sessions are matched, they are placed into a shared timed encrypted room with a randomly generated room code. Neither user knows the other\'s IP, device, or location.' },
-      { type: 'heading', text: 'Why It Is Safer Than Omegle or Chatroulette' },
-      { type: 'list', items: ['No video feed required — reducing exposure risks.', 'Messages are AES-256-GCM encrypted before they leave your browser.', 'Room auto-destroys after the timer or when both users leave.', 'No screenshots are stored server-side.'] },
+      { type: 'paragraph', text: 'You can join an open timed room without looking up a contact. Other participants see your nickname and avatar. Later arrivals can receive recent room history.' },
+      { type: 'heading', text: 'How Room Selection Works' },
+      { type: 'paragraph', text: 'Random Match periodically asks the service to find an open timed room. Each shard rotates through batches of up to six rooms and shuffles those candidates. The Worker checks availability before returning a match. If a seat fills before entry, try again.' },
+      { type: 'heading', text: 'What to Expect in an Open Room' },
+      { type: 'list', items: ['No camera is required.', 'Timed messages use browser-side encryption.', 'Other people may join an open room while it has capacity.'] },
       { type: 'heading', text: 'Conclusion' },
-      { type: 'paragraph', text: 'Random matchmaking done right means zero identity exposure. Nuke Chat\'s queue system pairs you instantly while keeping your identity completely private.' }
+      { type: 'paragraph', text: 'Choose a private room instead of a random match when you need to control who receives the invitation.' }
     ]
   },
   {
@@ -588,16 +588,16 @@ async function encryptMessage(text, keyMaterial, salt) {
     date: 'October 15, 2026',
     readTime: '3 min read',
     category: 'Features',
-    description: 'Understand what ephemeral chat rooms are, how self-destructing timers guarantee complete data deletion, and why timed rooms are safer than permanent channels.',
+    description: 'Learn when a temporary room ends and which copies a timer cannot remove.',
     sections: [
       { type: 'heading', text: 'Permanent vs Ephemeral Chat' },
-      { type: 'paragraph', text: 'Permanent chat channels like Slack or WhatsApp retain your message history indefinitely. Ephemeral (temporary) rooms delete everything automatically. This is especially important for sensitive business discussions, legal communications, or simply people who value their privacy.' },
+      { type: 'paragraph', text: 'A temporary room has a deadline. It can still keep recent history while active, and participants can keep separate copies.' },
       { type: 'heading', text: 'How Nuke Chat\'s Timed Rooms Work' },
-      { type: 'paragraph', text: 'When you create a Timed Chat room, you choose a countdown: 15 minutes, 30 minutes, 1 hour, or 2 hours. The countdown starts immediately. When the timer reaches zero, the backend Durable Object instance deletes itself — its SQLite database and all stored encrypted messages are permanently erased from edge memory.' },
+      { type: 'paragraph', text: 'Timed rooms offer 15, 30, 60 and 120 minute presets. The clock starts at creation. Rejoining does not extend the deadline. The room removes its live tables at expiry.' },
       { type: 'heading', text: 'Early Destruction via Nuke Vote' },
-      { type: 'paragraph', text: 'If you need to erase the room before the timer, any participant can trigger a Nuke Vote. When the majority agrees, the room is instantly wiped — messages deleted, connections severed, and a nuclear animation plays across all browsers.' },
+      { type: 'paragraph', text: 'Before the timer runs out, a strict majority of active participants can vote to end the room early.' },
       { type: 'heading', text: 'Conclusion' },
-      { type: 'paragraph', text: 'Ephemeral rooms are the future of private communication. Choose the expiry timer that matches your session and rest easy knowing your conversation will never be recoverable.' }
+      { type: 'paragraph', text: 'Choose a duration that fits your session and assume that a recipient may save what you send.' }
     ]
   },
   {
@@ -606,16 +606,16 @@ async function encryptMessage(text, keyMaterial, salt) {
     date: 'October 15, 2026',
     readTime: '3 min read',
     category: 'Features',
-    description: 'Learn how Nuke Chat\'s democratic Nuke Vote feature lets participants collectively agree to permanently wipe all messages, connections, and data in seconds.',
+    description: 'Learn how active participants vote to end a room and what happens to its records and connections.',
     sections: [
       { type: 'heading', text: 'Why a Vote Instead of One Person Deciding?' },
       { type: 'paragraph', text: 'In a shared chat room, one participant shouldn\'t have unilateral power to destroy the session for everyone. Nuke Chat uses a majority-vote system — if more than half of the active participants vote to Nuke, the room is destroyed. This prevents abuse while still making emergency erasure possible.' },
       { type: 'heading', text: 'What Happens When You Nuke' },
-      { type: 'list', items: ['Server-side: The Durable Object SQLite database is immediately deleted. All stored message ciphertexts are permanently gone.', 'Client-side: Each browser receives a WebSocket "NUKED" event, clears its IndexedDB cache, and severs the connection.', 'Visual feedback: A nuclear blast animation plays simultaneously across all connected browsers.'] },
+      { type: 'list', items: ['The service broadcasts ROOM_NUKED and removes live room records.', 'Connections close and browsers that receive the event try to clear cached file data.', 'The interface shows that the session has ended.'] },
       { type: 'heading', text: 'Is Recovery Possible?' },
-      { type: 'paragraph', text: 'No. Cloudflare Durable Objects do not keep automatic backups of in-room SQLite databases. Once the instance is evicted, the data is permanently gone — even to us as developers.' },
+      { type: 'paragraph', text: 'The app has no rejoin flow for a room that has ended. This does not establish that every copy has vanished. Participants can save files or screenshots, and storage outside the room is beyond the vote.' },
       { type: 'heading', text: 'Conclusion' },
-      { type: 'paragraph', text: 'The Nuke Vote gives everyone in the room democratic power to end the conversation cleanly, with the confidence that no trace remains.' }
+      { type: 'paragraph', text: 'With 51 active participants, 25 votes leave the room open. The 26th distinct vote ends it.' }
     ]
   },
   {
@@ -627,11 +627,11 @@ async function encryptMessage(text, keyMaterial, salt) {
     description: 'Discover how Nuke Chat automatically generates random adjective-animal usernames and pastel avatars, giving you an identity without registering any personal data.',
     sections: [
       { type: 'heading', text: 'No Email, No Username, No Problem' },
-      { type: 'paragraph', text: 'Every time you join a Nuke Chat session, the app generates a random identity for you on the fly — something like "Sleepy Panda 482" or "Curious Lemur 917". This identity is scoped to the current session only and is discarded when you leave.' },
+      { type: 'paragraph', text: 'The app generates a nickname and avatar locally and remembers them in browser storage. It can reuse the same nickname in a later room.' },
       { type: 'heading', text: 'How the Generator Works' },
-      { type: 'paragraph', text: 'The identity generator picks a random adjective from a curated list, combines it with a random animal name, and appends a 3-digit random number. A deterministic pastel avatar colour is derived from the identity string using a hashing function. No two sessions will share the same identity.' },
+      { type: 'paragraph', text: 'The generator combines an adjective, an animal and a number. The avatar follows the name. If two active participants choose the same name the room adds a suffix.' },
       { type: 'heading', text: 'You Can Regenerate Your Identity' },
-      { type: 'paragraph', text: 'Before entering the chat room, you are shown your generated identity and can click "Regenerate" as many times as you like to get a new one. This gives you plausible deniability within the session without linking to any real-world person.' },
+      { type: 'paragraph', text: 'Use Regenerate or edit your name before entering the room. Choose a name you are comfortable sharing with everyone present.' },
       { type: 'heading', text: 'Conclusion' },
       { type: 'paragraph', text: 'Anonymous identity generation is the first line of privacy defence. No sign-ups, no email confirmations, no phone numbers — just a fun, random name and colour for your session.' }
     ]
@@ -642,22 +642,22 @@ async function encryptMessage(text, keyMaterial, salt) {
     date: 'October 15, 2026',
     readTime: '4 min read',
     category: 'Development',
-    description: 'A developer\'s guide to Privacy by Design principles and how Nuke Chat implements them from zero sessions to zero logs and zero tracking.',
+    description: 'How Nuke Chat handles accountless entry, limited room lifetimes and local storage.',
     sections: [
       { type: 'heading', text: 'What Is Privacy by Design?' },
       { type: 'paragraph', text: 'Privacy by Design (PbD) is a framework developed by Ann Cavoukian that advocates for privacy to be embedded into system architecture from the very beginning — not added as an afterthought. Rather than asking "how do we comply with privacy law?", PbD asks "how do we make privacy the default state?"' },
       { type: 'heading', text: '7 Foundational Principles Applied to Nuke Chat' },
       { type: 'list', items: [
-        'Proactive, Not Reactive: We prevent privacy breaches by designing rooms to self-destruct by default.',
-        'Privacy as the Default: Users never need to enable privacy settings — anonymity is automatic.',
-        'Privacy Embedded into Design: Encryption is not a plugin — it is baked into every message path.',
-        'Full Functionality (Positive-Sum): Security and usability coexist — no account creation needed.',
-        'End-to-End Security: Data is protected at every step, from keystroke to server relay to deletion.',
+        'Each room has a deadline.',
+        'Users can join with a nickname and no account.',
+        'The browser encrypts timed messages with inputs known to the service.',
+        'A stable participant ID lets the room handle brief reconnects.',
+        'P2P file content uses WebRTC. The room service can relay readable text and file offers.',
         'Visibility and Transparency: Our open-source codebase on GitHub lets anyone audit the implementation.',
-        'Respect for User Privacy: No analytics tracking on message contents, no identifiers stored.'
+        'The browser remembers an alias and a tab session ID for rejoining.'
       ]},
       { type: 'heading', text: 'Conclusion' },
-      { type: 'paragraph', text: 'Privacy by Design is not just a legal compliance framework — it is an engineering philosophy. Nuke Chat demonstrates that a fully functional, user-friendly chat application can be built with zero data collection.' }
+      { type: 'paragraph', text: 'Review what the client stores as well as what the server retains. Both affect what remains after you leave a room.' }
     ]
   },
   {
@@ -673,9 +673,9 @@ async function encryptMessage(text, keyMaterial, salt) {
       { type: 'heading', text: 'Cloudflare Workers: Stateless by Default' },
       { type: 'paragraph', text: 'Cloudflare Workers are JavaScript runtimes that execute per-request at the network edge. Each request spins up a fresh, isolated V8 runtime. By default, there is no disk, no persistent memory, and no cross-request shared state. This makes data leaks between user sessions architecturally impossible.' },
       { type: 'heading', text: 'Durable Objects: Controlled Statefulness' },
-      { type: 'paragraph', text: 'Nuke Chat uses Durable Objects for shared room state. These are ephemeral single-instance actors that hold a SQLite database in memory. The critical difference from traditional servers is that Durable Objects can be explicitly evicted and destroyed on demand — something impossible with a traditional VM database.' },
+      { type: 'paragraph', text: 'A Durable Object coordinates participants and stores room state in SQLite. This keeps a room available across brief disconnects. Application code sets the deadline and removes the live room records.' },
       { type: 'heading', text: 'Conclusion' },
-      { type: 'paragraph', text: 'For privacy-first applications, Cloudflare Workers represent a fundamentally safer default than traditional servers. The absence of persistent disk storage eliminates entire categories of data breach risk.' }
+      { type: 'paragraph', text: 'Room lifetime depends on explicit cleanup. Restarting a process alone does not remove a stored room.' }
     ]
   },
   {
@@ -689,11 +689,11 @@ async function encryptMessage(text, keyMaterial, salt) {
       { type: 'heading', text: 'WebSocket: The Server-Mediated Approach' },
       { type: 'paragraph', text: 'WebSockets establish a persistent bidirectional connection between your browser and a server. Every message you send goes to the server first, which then relays it to other connected clients. This makes WebSockets easy to implement and reliable, but it means your message always touches a third-party server.' },
       { type: 'heading', text: 'WebRTC: Direct Browser-to-Browser' },
-      { type: 'paragraph', text: 'WebRTC (Web Real-Time Communication) creates a direct encrypted channel between two browsers without routing through a server. Once the peer connection is established via a signaling server, all subsequent data flows directly between devices. This makes WebRTC inherently more private for file sharing and high-bandwidth transfers.' },
+      { type: 'paragraph', text: 'WebRTC lets browsers establish a media or data channel. If the network requires a relay, encrypted traffic can travel through TURN. Signaling remains separate from the file transport.' },
       { type: 'heading', text: 'Nuke Chat Uses Both — Intentionally' },
       { type: 'list', items: [
         'Timed Chat rooms use WebSockets for reliable, server-authoritative message delivery with AES-256-GCM encryption.',
-        'P2P Mesh rooms use WebRTC DataChannels for direct browser-to-browser file and message transfers.',
+        'P2P uses DataChannels for file bytes. A WebSocket can also carry text and file offers while peers connect.',
         'This hybrid approach gives users the right tool for each use case.'
       ]},
       { type: 'heading', text: 'Conclusion' },
@@ -712,8 +712,8 @@ async function encryptMessage(text, keyMaterial, salt) {
       { type: 'paragraph', text: 'When a chat app says it uses HTTPS, it means your messages are encrypted between your browser and their server using TLS (Transport Layer Security). However, once the message reaches the server, it is decrypted and stored in plaintext in the database. The server operator can read every message.' },
       { type: 'heading', text: 'True End-to-End Encryption (E2EE)' },
       { type: 'paragraph', text: 'With true E2EE, messages are encrypted on your device before they leave, and can only be decrypted by the intended recipient\'s device. The server only ever sees encrypted ciphertext and never holds the decryption keys. Even if the server is hacked or receives a court order, the messages cannot be read.' },
-      { type: 'heading', text: 'How Nuke Chat Implements E2EE' },
-      { type: 'paragraph', text: 'Nuke Chat derives encryption keys from the room code and a salt using PBKDF2. These keys exist only in browser memory and are never sent to the server. Every message is encrypted using AES-256-GCM before the WebSocket send call. Our backend stores only encrypted bytes — we literally cannot read your messages.' },
+      { type: 'heading', text: 'Where Nuke Chat Fits' },
+      { type: 'paragraph', text: 'Nuke Chat encrypts timed messages in the browser before sending them over a WebSocket. It derives the key from the room code and a salt. The service has both, so do not assume the messages are confidential from the service.' },
       { type: 'heading', text: 'Conclusion' },
       { type: 'paragraph', text: 'Demand true E2EE from your privacy tools. Encryption in transit is the minimum baseline — not a privacy guarantee.' }
     ]
@@ -754,31 +754,31 @@ async function encryptMessage(text, keyMaterial, salt) {
     description: 'A technical deep-dive into PBKDF2 key derivation — how Nuke Chat transforms your room code into a strong AES-256 encryption key using the browser\'s Web Crypto API.',
     sections: [
       { type: 'heading', text: 'Why Not Use the Room Code Directly as a Key?' },
-      { type: 'paragraph', text: 'Room codes like "MANGO-42" are short and human-readable, making them vulnerable to brute-force attacks if used directly as an AES key. PBKDF2 (Password-Based Key Derivation Function 2) transforms a short human-readable password into a cryptographically strong 256-bit key using thousands of hash iterations.' },
+      { type: 'paragraph', text: 'Timed rooms use the room code and salt as inputs to the same browser key derivation process on each device.' },
       { type: 'heading', text: 'The PBKDF2 Process in Nuke Chat' },
       { type: 'code', code: '// Derive AES-256 key from room code + salt\nconst keyMaterial = await crypto.subtle.importKey(\n  "raw",\n  encoder.encode(roomCode),\n  "PBKDF2",\n  false,\n  ["deriveKey"]\n);\n\nconst aesKey = await crypto.subtle.deriveKey(\n  { name: "PBKDF2", salt: encoder.encode(salt), iterations: 100000, hash: "SHA-256" },\n  keyMaterial,\n  { name: "AES-GCM", length: 256 },\n  false,\n  ["encrypt", "decrypt"]\n);' },
       { type: 'heading', text: 'The Role of the Salt' },
       { type: 'paragraph', text: 'The salt is a random value generated server-side when the room is created. It is sent to clients when they join and stored in the database. Its purpose is to ensure that two different rooms with the same code still produce completely different encryption keys.' },
       { type: 'heading', text: 'Conclusion' },
-      { type: 'paragraph', text: 'PBKDF2 is the cryptographic bridge between a human-memorable room code and a militarily strong encryption key. It makes brute-force attacks computationally infeasible.' }
+      { type: 'paragraph', text: 'Everyone with both inputs can derive the same key. That includes the room service.' }
     ]
   },
   {
     slug: 'indexeddb-client-side-cache-privacy',
-    title: 'How Nuke Chat Uses IndexedDB for Offline Message Caching',
+    title: 'How Nuke Chat Uses IndexedDB for P2P Files',
     date: 'October 15, 2026',
     readTime: '3 min read',
     category: 'Technology',
-    description: 'Learn how Nuke Chat stores encrypted messages locally in IndexedDB for offline resilience and how this cache is wiped completely when a room is nuked or expired.',
+    description: 'See how the browser assembles downloaded file chunks and when the application clears them.',
     sections: [
-      { type: 'heading', text: 'Why Cache Messages at All?' },
-      { type: 'paragraph', text: 'Chat messages can be lost if you briefly lose your internet connection. Nuke Chat uses the browser\'s IndexedDB API to cache the received encrypted message ciphertexts locally on your device. If you reconnect, the messages are still visible from local cache without re-fetching from the server.' },
+      { type: 'heading', text: 'Why Buffer File Chunks?' },
+      { type: 'paragraph', text: 'A browser receives a file as a series of chunks. It saves them in IndexedDB until it can put them in order and check the complete download. Timed chat history comes from the room service.' },
       { type: 'heading', text: 'What Gets Stored in IndexedDB' },
-      { type: 'paragraph', text: 'Only the encrypted ciphertext is written to IndexedDB — never the plaintext. This means that even if someone gained access to your device\'s browser storage, they would only find indecipherable encrypted bytes without the room code.' },
-      { type: 'heading', text: 'Guaranteed Cache Wipe on Nuke or Expiry' },
-      { type: 'paragraph', text: 'When a room is nuked or naturally expires, the application calls wipeDatabase() which destroys the entire IndexedDB store for that room. This ensures no residual encrypted data remains in your browser storage after the session ends.' },
+      { type: 'paragraph', text: 'The browser stores file metadata and received bytes. The app does not separately encrypt this local file cache. Anyone with access to the browser profile may be able to read it.' },
+      { type: 'heading', text: 'When the Cache Is Cleared' },
+      { type: 'paragraph', text: 'The browser tries to clear both file stores on exit, expiry or a majority vote. A tab that closes abruptly may miss the event. The app also checks saved session deadlines on startup.' },
       { type: 'heading', text: 'Conclusion' },
-      { type: 'paragraph', text: 'Using IndexedDB for encrypted caching achieves a balance between reliability and privacy — your messages are available offline, but completely removed when the session ends.' }
+      { type: 'paragraph', text: 'If cleanup fails, clear site data in your browser. Files saved to your downloads folder are separate copies.' }
     ]
   },
   {
@@ -847,29 +847,29 @@ async function encryptMessage(text, keyMaterial, salt) {
       { type: 'heading', text: 'Method 1: Cloud Upload (Google Drive, WeTransfer)' },
       { type: 'paragraph', text: 'In a cloud upload model, your file travels from your device to a remote server, where it is stored (often indefinitely). The recipient downloads it from the same server. This creates multiple risks: the provider can scan your files, the server can be hacked, and your file persists even after you "delete" it.' },
       { type: 'heading', text: 'Method 2: P2P Browser Transfer (Nuke Chat)' },
-      { type: 'paragraph', text: 'In Nuke Chat\'s P2P mode, files are chunked in your browser\'s memory and streamed directly to the recipient\'s browser over an encrypted WebRTC DataChannel. The file never touches a server. As soon as the recipient saves it locally, the transfer is complete and nothing persists anywhere online.' },
+      { type: 'paragraph', text: 'In a P2P room, the sender offers a file and waits for a request. WebRTC carries the bytes. The recipient buffers them in IndexedDB, verifies the checksum when available and can save a separate copy.' },
       { type: 'heading', text: 'Comparison Table' },
-      { type: 'list', items: ['Cloud Upload: File stored on 3rd party server ❌ | P2P: File never leaves your devices ✅', 'Cloud Upload: Provider can scan contents ❌ | P2P: Encrypted in transit between browsers ✅', 'Cloud Upload: Size limits apply ❌ | P2P: No server-imposed size limits ✅', 'Cloud Upload: File persists after deletion ❌ | P2P: Nothing persists after transfer ✅'] },
+      { type: 'list', items: ['Maximum file size is 100 MiB.', 'Keep the sender connected until the download finishes.', 'File offers can expose the name, size, type and checksum to the signaling service.'] },
       { type: 'heading', text: 'Conclusion' },
-      { type: 'paragraph', text: 'For maximum privacy, P2P browser file transfer is objectively superior to cloud uploads. Nuke Chat\'s P2P room mode makes this accessible to anyone without installing any software.' }
+      { type: 'paragraph', text: 'Choose P2P when both people can stay online for the transfer. A recipient can keep a saved copy after the room ends.' }
     ]
   },
   {
     slug: 'gdpr-compliant-chat-no-data',
-    title: 'How to Build a GDPR-Compliant Chat App by Collecting No Data At All',
+    title: 'What Data Does an Accountless Chat App Use?',
     date: 'October 15, 2026',
     readTime: '4 min read',
     category: 'Privacy',
-    description: 'The simplest GDPR compliance strategy is not to collect personal data in the first place. Learn how Nuke Chat achieves full compliance through radical data minimisation.',
+    description: 'Review what Nuke Chat processes for room entry, reconnects and file transfers.',
     sections: [
-      { type: 'heading', text: 'GDPR\'s Fundamental Requirement' },
-      { type: 'paragraph', text: 'The General Data Protection Regulation (GDPR) requires organisations to justify every piece of personal data they collect, provide data subject rights (access, deletion, portability), and implement appropriate security measures. For most chat apps, GDPR compliance is a complex ongoing process.' },
-      { type: 'heading', text: 'The Radical Alternative: Collect Nothing' },
-      { type: 'paragraph', text: 'Nuke Chat has taken a different approach: we collect no personal data whatsoever. No email addresses. No IP address logs. No usernames. No message history. No session IDs that persist between visits. If we hold no personal data, GDPR has almost nothing to regulate — there is no data to protect, no data to delete, and no data to breach.' },
+      { type: 'heading', text: 'Data Needed to Run a Room' },
+      { type: 'paragraph', text: 'A participant does not need to register an email address or phone number. The service still needs to distinguish connections, keep room state and enforce rate limits.' },
+      { type: 'heading', text: 'Local Storage' },
+      { type: 'paragraph', text: 'The browser can retain a nickname, avatar, session identifier and room details. The receiver also buffers file bytes locally. Clearing browser storage removes rejoin information.' },
       { type: 'heading', text: 'What We Do Collect' },
-      { type: 'list', items: ['Anonymous session IDs (stored in memory only, not persisted to any log)', 'Encrypted message ciphertexts (temporarily, deleted when room expires)', 'Google Analytics aggregate traffic data (no personally identifiable information)'] },
+      { type: 'list', items: ['Connection addresses for rate limiting', 'Room codes, participant identifiers, votes and temporary timed history', 'Meet questions and any text or file offers relayed through signaling'] },
       { type: 'heading', text: 'Conclusion' },
-      { type: 'paragraph', text: 'Data minimisation is the most powerful GDPR compliance strategy. By not collecting personal data, Nuke Chat eliminates most GDPR obligations and provides users with inherent privacy guarantees.' }
+      { type: 'paragraph', text: 'Review provider practices and your own deployment before making compliance claims. Accountless entry alone cannot establish compliance.' }
     ]
   },
   {
@@ -925,7 +925,7 @@ async function encryptMessage(text, keyMaterial, salt) {
       { type: 'heading', text: 'Slack' },
       { type: 'paragraph', text: 'Slack stores all workspace messages and files on its servers. On paid plans, administrators can export and read all private messages. There is no E2EE.' },
       { type: 'heading', text: 'The Nuke Chat Difference' },
-      { type: 'paragraph', text: 'Nuke Chat collects no personal data, applies E2EE to all timed messages, uses P2P for file sharing, and destroys all data when rooms expire or are nuked. There is nothing to hand over to law enforcement because nothing is stored.' },
+      { type: 'paragraph', text: 'Nuke Chat uses timed room records, browser-side encryption with service-known inputs and P2P file transfer. The server can process signaling, text fallback and questions. Other participants may keep copies.' },
       { type: 'heading', text: 'Conclusion' },
       { type: 'paragraph', text: 'Informed consent requires knowing what chat apps actually do with your data. Once you know, the value of truly ephemeral, encrypted alternatives becomes clear.' }
     ]

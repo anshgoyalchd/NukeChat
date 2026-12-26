@@ -10,12 +10,14 @@ interface CreateRoomProps {
     expiresInMinutes: number;
   }) => void;
   isCreating: boolean;
+  errorMessage?: string | null;
 }
 
 export const CreateRoom: React.FC<CreateRoomProps> = ({
   onBackClick,
   onCreateRoom,
   isCreating,
+  errorMessage,
 }) => {
   const [roomType, setRoomType] = useState<RoomType>("timed");
   const [expiresIn, setExpiresIn] = useState<number>(30); // minutes
@@ -25,7 +27,7 @@ export const CreateRoom: React.FC<CreateRoomProps> = ({
     e.preventDefault();
     onCreateRoom({
       type: roomType,
-      visibility,
+      visibility: roomType === "timed" ? visibility : "private",
       expiresInMinutes: roomType === "timed" ? expiresIn : 120, // default P2P maximum
     });
   };
@@ -170,8 +172,8 @@ export const CreateRoom: React.FC<CreateRoomProps> = ({
               <p className="font-bold text-emerald-950 text-xs">Zero-Internet Screen & Audio Broadcast</p>
               <ul className="list-disc pl-4 space-y-1 text-[10px] text-emerald-800/90 leading-relaxed">
                 <li>Streams teacher screen (slides, VS Code, PDFs) & microphone directly over local Wi-Fi.</li>
-                <li>Uses <b>0 KB</b> internet data during the lecture.</li>
-                <li>High-efficiency Star Topology supports up to <b>60 students</b> simultaneously.</li>
+                <li>Local peers can stream over Wi-Fi. Signaling and remote viewers may use the internet.</li>
+                <li>Cloud rooms allow up to <b>60 participants</b>, including the host.</li>
               </ul>
             </div>
           ) : (
@@ -180,12 +182,13 @@ export const CreateRoom: React.FC<CreateRoomProps> = ({
               <p className="font-bold text-primaryText uppercase tracking-wider text-[9px]">P2P Security Guidelines:</p>
               <ul className="list-disc pl-4 space-y-1 text-[10px] leading-relaxed">
                 <li>Direct device-to-device media channels (no server storage).</li>
-                <li>Your files are hosted from your device and vanish when you leave.</li>
+                <li>Text and file details may use the signaling server when a direct channel is unavailable.</li>
                 <li>Uses secure TURN servers for robust firewall traversal.</li>
               </ul>
             </div>
           )}
 
+          {errorMessage && <p role="alert" className="text-xs text-red-700">{errorMessage}</p>}
           {/* Submit button */}
           <button
             type="submit"

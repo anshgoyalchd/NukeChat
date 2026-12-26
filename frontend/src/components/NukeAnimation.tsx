@@ -69,7 +69,7 @@ export const NukeAnimation: React.FC<NukeAnimationProps> = ({ onComplete, onGoHo
           </div>
           <h1 className="text-3xl font-bold mb-3 tracking-tight">CHAT NUKED</h1>
           <p className="text-secondaryText mb-8 leading-relaxed">
-            Everything is gone. The SQLite storage was wiped, active connections were severed, and client caches have been deleted.
+            The vote passed and the room closed. Participants may still have copies they saved.
           </p>
           <button
             onClick={onGoHome}

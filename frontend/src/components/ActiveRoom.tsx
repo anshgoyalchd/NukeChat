@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { useWebSocket } from "../hooks/useWebSocket";
-import { useWebRTC } from "../hooks/useWebRTC";
+import { MAX_FILE_SIZE_BYTES, useWebRTC, type OfferedFile } from "../hooks/useWebRTC";
 import { useLocalMeet } from "../hooks/useLocalMeet";
 import { deriveRoomKey, encryptText, decryptText } from "../utils/crypto";
 import { DEFAULT_ICE_SERVERS } from "../utils/ice";
@@ -22,9 +22,30 @@ export interface UIMessage {
     size: number;
     mimeType: string;
     blobUrl: string;
+    checksumVerified?: boolean;
   };
   timestamp: number;
   isSending?: boolean;
+  unconfirmed?: boolean;
+}
+
+// History decryption can finish after live traffic. Preserve newer local entries and
+// resolve optimistic sends when the same message appears in either server feed.
+export function mergeTimedMessages(current: UIMessage[], incoming: UIMessage[]): UIMessage[] {
+  const byId = new Map(current.map(message => [message.messageId, message]));
+  for (const message of incoming) {
+    const known = byId.get(message.messageId);
+    if (!known) byId.set(message.messageId, message);
+    else if (known.isSending || known.unconfirmed) {
+      byId.set(message.messageId, { ...known, timestamp: message.timestamp, isSending: false, unconfirmed: false });
+    }
+  }
+  return [...byId.values()].sort((a, b) => a.timestamp - b.timestamp);
+}
+
+export function appendChatMessage(current: UIMessage[], incoming: UIMessage) {
+  return current.some(message => message.messageId === incoming.messageId)
+    ? current : [...current, incoming];
 }
 
 interface ActiveRoomProps {
@@ -65,6 +86,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
     : "";
   const [currentHostId, setCurrentHostId] = useState<string>(isCreator ? sessionId : (hostId || ""));
   const [roomKey, setRoomKey] = useState<CryptoKey | null>(null);
+  const [keyUnavailable, setKeyUnavailable] = useState(false);
   const roomKeyRef = useRef<CryptoKey | null>(null);
   const [messages, setMessages] = useState<UIMessage[]>([]);
   const [participants, setParticipants] = useState<Participant[]>(() => [
@@ -77,20 +99,19 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
     },
   ]);
   const [nukeVotesState, setNukeVotesState] = useState({ votesCount: 0, neededVotes: 0 });
-  const [iceServers, setIceServers] = useState<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
+  const [iceServers, setIceServers] = useState<RTCIceServer[]>(() =>
+    /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/.test(backendUrl) ? [] : DEFAULT_ICE_SERVERS
+  );
   const [myIdentityName, setMyIdentityName] = useState<string>(identityName);
 
   // BUG-004: ref to hold selfPublicId before useWebSocket hook runs (avoids stale closure)
   const selfPublicIdRef = useRef<string | null>(null);
-
-  // Synchronize host role when creator returns or hostId changes
-  useEffect(() => {
-    if (isCreator) {
-      setCurrentHostId(sessionId);
-    } else if (hostId) {
-      setCurrentHostId(hostId);
-    }
-  }, [isCreator, hostId, sessionId]);
+  const rosterRef = useRef(participants);
+  const objectURLs = useRef(new Map<string, string>());
+  useEffect(() => () => {
+    objectURLs.current.forEach((_sender, url) => URL.revokeObjectURL(url));
+    objectURLs.current.clear();
+  }, []);
 
   // Synchronize local identity when prop changes
   useEffect(() => {
@@ -121,9 +142,11 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
     try {
       const key = await deriveRoomKey(roomCode, salt);
       roomKeyRef.current = key;
+      setKeyUnavailable(false);
       setRoomKey(key);
       return key;
     } catch (e) {
+      setKeyUnavailable(true);
       console.error("[E2EE] Failed to derive room key:", e);
       return null;
     }
@@ -137,16 +160,14 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
   }, [roomType, getOrDeriveRoomKey]);
 
   // WebSocket event handler
-  const handleWebSocketMessage = useCallback(async (envelope: WsEnvelope) => {
+  const handleWebSocketMessage = async (envelope: WsEnvelope) => {
     switch (envelope.type) {
       case WsEventType.ROOM_JOINED: {
         const payload = envelope.payload;
+        if (payload.selfPublicId) selfPublicIdRef.current = payload.selfPublicId;
+        rosterRef.current = payload.participants;
         setParticipants(payload.participants);
-        if (isCreator) {
-          setCurrentHostId(sessionId);
-        } else if (payload.hostId) {
-          setCurrentHostId(payload.hostId);
-        }
+        setCurrentHostId(payload.hostId || "");
         // If this client joined, adopt server-confirmed (possibly deduplicated) identity
         if ((envelope.senderId === (selfPublicIdRef.current || sessionId)) && payload.identity) {
           setMyIdentityName(payload.identity);
@@ -158,14 +179,17 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
             envelope.senderId,
             payload.identity,
             payload.avatar,
-            payload.participants
+            payload.participants,
+            payload.selfPublicId,
+            payload.reconnectingIds
           );
         } else if (roomType === "meet") {
           localMeet.handleRoomJoined(
             envelope.senderId,
             payload.identity,
             payload.avatar,
-            payload.participants
+            payload.participants,
+            payload.selfPublicId
           );
         }
         break;
@@ -175,17 +199,12 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
         const payload = envelope.payload;
         const departedId = payload?.participantId || envelope.senderId;
 
-        if (payload?.participants) {
-          setParticipants(payload.participants);
-        } else {
-          setParticipants((prev) => prev.filter((p) => p.id !== departedId));
-        }
+        rosterRef.current = payload?.participants ?? rosterRef.current.filter(p => p.id !== departedId);
+        setParticipants(rosterRef.current);
 
         // Notify WebRTC peer manager of peer left
         if (roomType === "p2p") {
           webRTC.handlePeerLeft(departedId);
-          // Remove all messages and files shared by the departed peer from the chat!
-          setMessages((prev) => prev.filter((m) => m.senderId !== departedId));
         } else if (roomType === "meet") {
           localMeet.handlePeerLeft(departedId);
         }
@@ -193,9 +212,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
       }
 
       case "HOST_CHANGED": {
-        if (envelope.payload?.hostId) {
-          setCurrentHostId(envelope.payload.hostId);
-        }
+        setCurrentHostId(envelope.payload?.hostId || "");
         break;
       }
 
@@ -204,48 +221,20 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
         const studentName = envelope.payload?.identity || "Student";
         const studentAvatar = envelope.payload?.avatar || "";
 
-        if (isCreator || currentHostId === (selfPublicIdRef.current || sessionId)) {
-          setParticipants((prev) => {
-            let updated = prev;
-            if (!updated.some((p) => p.id === studentId)) {
-              updated = [
-                ...prev,
-                {
-                  id: studentId,
-                  identity: studentName,
-                  avatar: studentAvatar,
-                  joinedAt: Date.now(),
-                  isActive: true,
-                },
-              ];
-            }
-            if (!updated.some((p) => p.id === (selfPublicIdRef.current || sessionId))) {
-              updated = [
-                {
-                  id: selfPublicIdRef.current || sessionId,
-                  identity: myIdentityName,
-                  avatar: avatarUrl,
-                  joinedAt: Date.now(),
-                  isActive: true,
-                },
-                ...updated,
-              ];
-            }
-
-            // Broadcast authoritative ROOM_JOINED back so student and all peers are synchronized
-            sendMessage(WsEventType.ROOM_JOINED, {
-              participants: updated,
-              hostId: selfPublicIdRef.current || sessionId,
-              identity: studentName,
-            });
-
-            // Trigger local meet peer connection
-            if (roomType === "meet") {
-              localMeet.handleRoomJoined(studentId, studentName, studentAvatar, updated);
-            }
-
-            return updated;
-          });
+        const self = selfPublicIdRef.current || sessionId;
+        if (roomType === "meet" && currentHostId === self) {
+          const updated = [...rosterRef.current];
+          if (!updated.some(p => p.id === studentId)) {
+            updated.push({ id: studentId, identity: studentName, avatar: studentAvatar, joinedAt: Date.now(), isActive: true });
+          }
+          if (!updated.some(p => p.id === self)) {
+            updated.unshift({ id: self, identity: myIdentityName, avatar: avatarUrl, joinedAt: Date.now(), isActive: true });
+          }
+          // Send once outside the state updater, which React may invoke twice.
+          sendMessage(WsEventType.ROOM_JOINED, { participants: updated, hostId: self, identity: myIdentityName });
+          localMeet.handleRoomJoined(studentId, studentName, studentAvatar, updated);
+          rosterRef.current = updated;
+          setParticipants(updated);
         }
         break;
       }
@@ -256,18 +245,16 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
         if (roomType === "meet") {
           // Classroom Q&A message — skip our own echoes
           if (envelope.senderId === (selfPublicIdRef.current || sessionId)) return;
-          const sender = participants.find((p) => p.id === envelope.senderId);
-          setMessages((prev) => [
-            ...prev,
-            {
-              messageId: payload.messageId || safeRandomUUID(),
-              senderId: envelope.senderId,
-              senderName: payload.senderName || sender?.identity || "Student",
-              avatar: sender ? sender.avatar : "",
-              text: payload.text,
-              timestamp: envelope.timestamp || Date.now(),
-            },
-          ]);
+          const sender = rosterRef.current.find((p) => p.id === envelope.senderId);
+          const id = payload.messageId || safeRandomUUID();
+          setMessages((prev) => appendChatMessage(prev, {
+            messageId: id,
+            senderId: envelope.senderId,
+            senderName: payload.senderName || sender?.identity || "Student",
+            avatar: sender ? sender.avatar : "",
+            text: payload.text,
+            timestamp: envelope.timestamp || Date.now(),
+          }));
           return;
         }
 
@@ -279,33 +266,18 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
           const decryptedText = await decryptText(currentKey, payload.ciphertext, payload.nonce);
           
           // Map participant ID to their identity name & avatar
-          const sender = participants.find((p) => p.id === envelope.senderId);
+          const sender = rosterRef.current.find((p) => p.id === envelope.senderId);
           const senderName = sender ? sender.identity : "Unknown Panda";
           const senderAvatar = sender ? sender.avatar : "";
 
-          // Check if message was already optimistically rendered
-          setMessages((prev) => {
-            const exists = prev.findIndex((m) => m.messageId === payload.messageId);
-            if (exists !== -1) {
-              const updated = [...prev];
-              updated[exists] = {
-                ...updated[exists],
-                isSending: false,
-              };
-              return updated;
-            }
-            return [
-              ...prev,
-              {
-                messageId: payload.messageId,
-                senderId: envelope.senderId,
-                senderName,
-                avatar: senderAvatar,
-                text: decryptedText,
-                timestamp: envelope.timestamp,
-              },
-            ];
-          });
+          setMessages((prev) => mergeTimedMessages(prev, [{
+            messageId: payload.messageId,
+            senderId: envelope.senderId,
+            senderName,
+            avatar: senderAvatar,
+            text: decryptedText,
+            timestamp: envelope.timestamp,
+          }]));
         } catch (err) {
           console.error("[E2EE] Decryption failed for message:", envelope, err);
         }
@@ -339,11 +311,12 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
         for (const item of payload) {
           try {
             const dec = await decryptText(currentKey, item.ciphertext, item.nonce);
+            const sender = rosterRef.current.find(p => p.id === item.senderId);
             histMsgs.push({
               messageId: item.messageId,
               senderId: item.senderId,
-              senderName: "Past Member", // Ephemeral historical identifier
-              avatar: `data:image/svg+xml;utf8,${encodeURIComponent('<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><rect width="100" height="100" fill="#E4E2DD"/><circle cx="50" cy="50" r="20" fill="#6B6B73"/></svg>')}`,
+              senderName: sender?.identity || "Past Member",
+              avatar: sender?.avatar || `data:image/svg+xml;utf8,${encodeURIComponent('<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg"><rect width="100" height="100" fill="#E4E2DD"/><circle cx="50" cy="50" r="20" fill="#6B6B73"/></svg>')}`,
               text: dec,
               timestamp: item.timestamp,
             });
@@ -351,14 +324,14 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
             console.error("[E2EE] History decryption failed for item:", item, e);
           }
         }
-        setMessages(histMsgs);
+        setMessages(prev => mergeTimedMessages(prev, histMsgs));
         break;
       }
     }
-  }, [getOrDeriveRoomKey, roomType, participants]);
+  };
 
   // WebSocket Hook
-  const { isConnected, isLocalDaemon, sendMessage, reconnect, selfPublicId } = useWebSocket({
+  const { isConnected, isLocalDaemon, sendMessage, reconnect, selfPublicId, connectionError } = useWebSocket({
     roomCode,
     sessionId,
     identityName,
@@ -367,15 +340,18 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
     onRoomNuked,
     onRoomExpired,
     backendUrl,
+    isMeet: roomType === "meet",
+    hostKey: storedHostKey,
   });
+  const myId = selfPublicId || sessionId;
 
-  // BUG-004: sync selfPublicId into ref so the handleWebSocketMessage callback (defined above)
-  // always reads the latest value without needing to be re-created every render.
   useEffect(() => {
-    if (selfPublicId) {
-      selfPublicIdRef.current = selfPublicId;
-    }
-  }, [selfPublicId]);
+    if (isConnected) return;
+    const delay = Date.parse(expiresAt) - Date.now();
+    if (!Number.isFinite(delay)) return;
+    const timeout = setTimeout(onRoomExpired, Math.max(0, delay));
+    return () => clearTimeout(timeout);
+  }, [expiresAt, isConnected, roomType, onRoomExpired]);
 
   // WebRTC P2P Callbacks
   const handleP2PTextReceived = useCallback((msg: { messageId: string; senderId: string; senderName: string; avatar?: string; text: string; timestamp: number }) => {
@@ -396,7 +372,8 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
     });
   }, [participants]);
 
-  const handleP2PFileReceived = useCallback((file: { fileId: string; name: string; size: number; mimeType: string; blobUrl: string; senderName: string }) => {
+  const handleP2PFileReceived = useCallback((file: OfferedFile & { blobUrl: string; checksumVerified: boolean }) => {
+    objectURLs.current.set(file.blobUrl, file.senderId);
     setMessages((prev) => {
       const idx = prev.findIndex((m) => m.file?.fileId === file.fileId);
       if (idx !== -1) {
@@ -406,18 +383,19 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
           file: {
             ...updated[idx].file!,
             blobUrl: file.blobUrl,
+            checksumVerified: file.checksumVerified,
           },
         };
         return updated;
       }
 
       // Find sender avatar
-      const sender = participants.find((p) => p.identity === file.senderName);
+      const sender = participants.find((p) => p.id === file.senderId);
       return [
         ...prev,
         {
           messageId: file.fileId,
-          senderId: sender ? sender.id : "peer-file",
+          senderId: file.senderId,
           senderName: file.senderName,
           avatar: sender ? sender.avatar : "",
           file: {
@@ -426,6 +404,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
             size: file.size,
             mimeType: file.mimeType,
             blobUrl: file.blobUrl,
+            checksumVerified: file.checksumVerified,
           },
           timestamp: Date.now(),
         },
@@ -462,6 +441,12 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
   }, [participants]);
 
   const handlePeerDisconnected = useCallback((departedId: string) => {
+    objectURLs.current.forEach((sender, url) => {
+      if (sender === departedId) {
+        URL.revokeObjectURL(url);
+        objectURLs.current.delete(url);
+      }
+    });
     setMessages((prev) => prev.filter((m) => m.senderId !== departedId));
     setParticipants((prev) => prev.filter((p) => p.id !== departedId));
   }, []);
@@ -482,20 +467,14 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
   // Direct LAN message handler (works when broadcaster or student has no internet)
   const handleDirectLANMessage = useCallback((msg: any) => {
     if (msg.type === "CHAT") {
-      setMessages((prev) => {
-        if (prev.some((m) => m.messageId === msg.messageId)) return prev;
-        return [
-          ...prev,
-          {
-            messageId: msg.messageId,
-            senderId: msg.senderId,
-            senderName: msg.senderName,
-            avatar: msg.avatar,
-            text: msg.text,
-            timestamp: msg.timestamp || Date.now(),
-          },
-        ];
-      });
+      setMessages((prev) => appendChatMessage(prev, {
+        messageId: msg.messageId,
+        senderId: msg.senderId,
+        senderName: msg.senderName,
+        avatar: msg.avatar,
+        text: msg.text,
+        timestamp: msg.timestamp || Date.now(),
+      }));
     } else if (msg.type === "HAND_RAISE") {
       setMessages((prev) => [
         ...prev,
@@ -513,6 +492,8 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
 
   // LocalMeet Hook
   const localMeet = useLocalMeet({
+    enabled: roomType === "meet",
+    expiresAt,
     roomCode,
     sessionId,
     selfPublicId: selfPublicId || undefined,
@@ -529,10 +510,24 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
     onWanRestored: reconnect,
   });
 
+  const pendingAcks = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    for (const message of messages) {
+      if (!message.isSending && pendingAcks.current.has(message.messageId)) {
+        clearTimeout(pendingAcks.current.get(message.messageId));
+        pendingAcks.current.delete(message.messageId);
+      }
+    }
+  }, [messages]);
+  useEffect(() => () => {
+    pendingAcks.current.forEach(timeout => clearTimeout(timeout));
+    pendingAcks.current.clear();
+  }, []);
+
   // Send Message coordinator
   const handleSendMessage = async (text: string) => {
     if (roomType === "timed") {
-      if (!roomKey) return;
+      if (!roomKey || !isConnected) return;
       
       const messageId = safeRandomUUID();
       
@@ -541,7 +536,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
         ...prev,
         {
           messageId,
-          senderId: sessionId,
+          senderId: myId,
           senderName: myIdentityName,
           avatar: avatarUrl,
           text,
@@ -550,20 +545,20 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
         },
       ]);
 
-      // Encrypt
+      const markUnconfirmed = () => setMessages(prev => prev.map(message =>
+        message.messageId === messageId && message.isSending
+          ? { ...message, isSending: false, unconfirmed: true } : message));
+      pendingAcks.current.set(messageId, setTimeout(markUnconfirmed, 15_000));
       try {
-        const currentKey = await getOrDeriveRoomKey();
-        if (!currentKey) {
-          console.error("[E2EE] Cannot send message: key not available");
-          return;
-        }
-        const encrypted = await encryptText(currentKey, text);
-        sendMessage(WsEventType.MESSAGE_SENT, {
+        const encrypted = await encryptText(roomKey, text);
+        const sent = sendMessage(WsEventType.MESSAGE_SENT, {
           messageId,
           nonce: encrypted.iv,
           ciphertext: encrypted.ciphertext,
         });
+        if (!sent) markUnconfirmed();
       } catch (err) {
+        markUnconfirmed();
         console.error("[E2EE] Message encryption failed:", err);
       }
     } else if (roomType === "meet") {
@@ -573,7 +568,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
         ...prev,
         {
           messageId,
-          senderId: sessionId,
+          senderId: myId,
           senderName: myIdentityName,
           avatar: avatarUrl,
           text,
@@ -584,7 +579,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
       const chatPayload = {
         type: "CHAT",
         messageId,
-        senderId: sessionId,
+        senderId: localMeet.advertisedId,
         senderName: myIdentityName,
         avatar: avatarUrl,
         text,
@@ -607,7 +602,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
         ...prev,
         {
           messageId: msgId,
-          senderId: sessionId,
+          senderId: myId,
           senderName: myIdentityName,
           avatar: avatarUrl,
           text,
@@ -617,25 +612,27 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
     }
   };
 
-  const handleSendFile = (file: File) => {
+  const handleSendFile = async (file: File) => {
     if (roomType !== "p2p") return;
 
     // BUG-010 fix: reject files over 100 MB to prevent memory exhaustion in peer browsers
-    const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024; // 100 MB
     if (file.size > MAX_FILE_SIZE_BYTES) {
       alert(`File is too large (${(file.size / 1024 / 1024).toFixed(1)} MB). Maximum file size is 100 MB.`);
       return;
     }
     
     // Trigger P2P file sender (registers in persistent host registry & broadcasts offer)
-    const sent = webRTC.sendP2PFile(file);
+    const sent = await webRTC.sendP2PFile(file);
+    if (!sent) return;
+    const blobUrl = URL.createObjectURL(file);
+    objectURLs.current.set(blobUrl, myId);
 
     // Render local file bubble optimistically
     setMessages((prev) => [
       ...prev,
       {
         messageId: sent.fileId,
-        senderId: sessionId,
+        senderId: myId,
         senderName: myIdentityName,
         avatar: avatarUrl,
         file: {
@@ -643,7 +640,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
           name: sent.name,
           size: sent.size,
           mimeType: sent.mimeType,
-          blobUrl: URL.createObjectURL(file), // Local reference for instant view
+          blobUrl,
         },
         timestamp: sent.timestamp,
       },
@@ -651,7 +648,9 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
   };
 
   const handleDownloadFile = (fileId: string, senderId: string) => {
-    webRTC.requestP2PFile(fileId, senderId);
+    if (!webRTC.requestP2PFile(fileId, senderId)) {
+      alert("The sender is not connected. Retry when the direct connection is ready.");
+    }
   };
 
   const handleNukeClick = () => {
@@ -661,9 +660,18 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
   if (!roomKey && roomType === "timed") {
     return (
       <div className="flex-grow flex items-center justify-center">
-        <div className="text-secondaryText font-mono text-xs uppercase tracking-widest animate-pulse">
-          Deriving E2EE Keys...
-        </div>
+        {keyUnavailable ? (
+          <div className="text-center p-4">
+            <p role="alert">Unable to start encryption. Use HTTPS and a browser with Web Crypto support.</p>
+            <button onClick={onGoHome} className="mt-4 rounded-xl bg-indigo-600 px-4 py-3 text-white">
+              Leave Room
+            </button>
+          </div>
+        ) : (
+          <div className="text-secondaryText font-mono text-xs uppercase tracking-widest animate-pulse">
+            Preparing encryption…
+          </div>
+        )}
       </div>
     );
   }
@@ -673,7 +681,8 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
       <TimedChat
         roomCode={roomCode}
         participants={participants}
-        mySessionId={sessionId}
+        mySessionId={myId}
+        connectionError={connectionError}
         messages={messages}
         onSendMessage={handleSendMessage}
         onNukeClick={handleNukeClick}
@@ -691,8 +700,8 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
         roomCode={roomCode}
         participants={participants}
         lanParticipants={localMeet.lanParticipants}
-        mySessionId={sessionId}
-        hostId={currentHostId}
+        mySessionId={myId}
+        hostId={currentHostId || localMeet.pairedHostId}
         identityName={myIdentityName}
         messages={messages}
         onSendMessage={handleSendMessage}
@@ -737,7 +746,8 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
     <P2PChat
       roomCode={roomCode}
       participants={participants}
-      mySessionId={sessionId}
+      mySessionId={myId}
+      connectionError={connectionError}
       messages={messages}
       onSendMessage={handleSendMessage}
       onSendFile={handleSendFile}
@@ -748,6 +758,7 @@ export const ActiveRoom: React.FC<ActiveRoomProps> = ({
       nukeVotesState={nukeVotesState}
       activePeers={webRTC.activePeers}
       fileProgress={webRTC.fileProgress}
+      fileError={webRTC.fileError}
       isConnected={isConnected}
     />
   );

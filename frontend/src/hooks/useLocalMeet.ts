@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { DEFAULT_ICE_SERVERS } from "../utils/ice";
+import { safeRandomUUID } from "../utils/uuid";
 import {
   createOfferQrString,
   createAnswerQrString,
@@ -11,7 +12,13 @@ import {
 export type BroadcastSource = "screen" | "camera" | null;
 export type StreamHealth = "idle" | "live" | "buffering" | "interrupted" | "ended";
 
+function permissionDenied(error: unknown) {
+  return error instanceof Error && (error.name === "NotAllowedError" || error.name === "SecurityError");
+}
+
 interface UseLocalMeetProps {
+  enabled?: boolean;
+  expiresAt?: string;
   roomCode?: string;
   sessionId: string;
   selfPublicId?: string;
@@ -29,6 +36,8 @@ interface UseLocalMeetProps {
 }
 
 export const useLocalMeet = ({
+  enabled = true,
+  expiresAt,
   roomCode = "meet",
   sessionId,
   selfPublicId,
@@ -44,8 +53,10 @@ export const useLocalMeet = ({
   backendUrl = import.meta.env.VITE_BACKEND_URL || "https://nuke-chat-backend.ansh-goyalchd.workers.dev",
   onWanRestored,
 }: UseLocalMeetProps) => {
-  // BUG-004: isHost comparison must work with both publicId and fallback sessionId
-  const isHost = hostId === (selfPublicId || sessionId) || sessionId === hostId;
+  const selfId = selfPublicId || sessionId;
+  const isHost = enabled && hostId === selfId;
+  const [pairingId] = useState(safeRandomUUID);
+  const advertisedId = selfPublicId || pairingId;
   const onWanRestoredRef = useRef(onWanRestored);
   useEffect(() => {
     onWanRestoredRef.current = onWanRestored;
@@ -95,16 +106,18 @@ export const useLocalMeet = ({
   const micStreamRef = useRef<MediaStream | null>(null);
   const activeCameraStreamRef = useRef<MediaStream | null>(null);
   const activeScreenStreamRef = useRef<MediaStream | null>(null);
+  const captureGeneration = useRef(0);
   const audioMixerContextRef = useRef<AudioContext | null>(null);
   const reconnectTimerRef = useRef<any>(null);
   const retryStudentConnectionRef = useRef<() => void>(() => {});
 
   // Host maintains connection to each student
   const studentPeersRef = useRef<Record<string, RTCPeerConnection>>({});
-  const offlineOfferPeerRef = useRef<RTCPeerConnection | null>(null);
+  const offlineOfferPeerRef = useRef<{ pc: RTCPeerConnection; dc: RTCDataChannel } | null>(null);
+  const [pairedHostId, setPairedHostId] = useState("");
 
   // Expose WebRTC debug telemetry for automated verification
-  if (typeof window !== "undefined") {
+  if (enabled && typeof window !== "undefined") {
     if (isHost) {
       (window as any)._debugHostPcState = () => {
         const peers = Object.entries(studentPeersRef.current).map(([id, pc]) => ({
@@ -154,31 +167,18 @@ export const useLocalMeet = ({
   const studentCandidatesQueueRef = useRef<Record<string, RTCIceCandidateInit[]>>({});
   const handleSignalRef = useRef<((senderId: string, signal: any) => Promise<void>) | null>(null);
 
-  // Universal Signal Sender: Sends via WebSocket AND direct LAN DataChannel (P2P offline fallback!)
+  // An established channel carries renegotiation even when signaling goes offline.
+  // Sending the same SDP through both paths can start two negotiations.
   const sendSignalToPeer = useCallback(
     (targetId: string, signal: any) => {
-      // 1. Send via WebSocket
+      const dc = isHost ? studentDataChannelsRef.current[targetId] : hostDataChannelRef.current;
       try {
-        sendMessage("SIGNAL", {
-          targetId,
-          signal,
-        });
-      } catch (e) {}
-
-      // 2. Also send over direct WebRTC DataChannel if open (enables offline signaling without internet!)
-      try {
-        if (isHost) {
-          const dc = studentDataChannelsRef.current[targetId];
-          if (dc && dc.readyState === "open") {
-            dc.send(JSON.stringify({ type: "SIGNAL", signal }));
-          }
-        } else {
-          const dc = hostDataChannelRef.current;
-          if (dc && dc.readyState === "open") {
-            dc.send(JSON.stringify({ type: "SIGNAL", signal }));
-          }
+        if (dc?.readyState === "open") {
+          dc.send(JSON.stringify({ type: "SIGNAL", signal }));
+          return;
         }
       } catch (e) {}
+      sendMessage("SIGNAL", { targetId, signal });
     },
     [sendMessage, isHost]
   );
@@ -209,7 +209,7 @@ export const useLocalMeet = ({
     (studentId: string, force = false) => {
       const isDirectLan = peerTopologyMap[studentId] === "star_lan";
       // If this is a direct Star LAN peer or pending offline peer, preserve it!
-      if ((studentId.startsWith("offline-peer-") || isDirectLan) && !force) {
+      if (isDirectLan && !force && studentDataChannelsRef.current[studentId]?.readyState === "open") {
         return;
       }
 
@@ -245,7 +245,6 @@ export const useLocalMeet = ({
 
     const currentParticipantIds = new Set(participants.map((p) => p.id));
     Object.keys(studentPeersRef.current).forEach((studentId) => {
-      if (studentId.startsWith("offline-peer-")) return;
       if (peerTopologyMap[studentId] === "star_lan") return;
       if (!currentParticipantIds.has(studentId)) {
         cleanStudentPeer(studentId);
@@ -263,7 +262,7 @@ export const useLocalMeet = ({
         dc.send(
           JSON.stringify({
             type: "PEER_IDENTITY",
-            senderId: sessionId,
+            senderId: advertisedId,
             identity: identityName || "Teacher",
             avatar: avatarUrl || "",
             isHost: true,
@@ -307,11 +306,13 @@ export const useLocalMeet = ({
     };
 
     dc.onclose = () => {
+      if (studentDataChannelsRef.current[studentId] !== dc) return;
       delete studentDataChannelsRef.current[studentId];
       delete lanParticipantsRef.current[studentId];
       setLanParticipants(Object.values(lanParticipantsRef.current));
+      cleanStudentPeer(studentId, true);
     };
-  }, [sessionId, identityName, avatarUrl]);
+  }, [advertisedId, identityName, avatarUrl, cleanStudentPeer]);
 
   // Helper to determine whether a connection is Star Topology (Direct LAN) or Cloud Relay
   const checkPeerTopology = useCallback(async (pc: RTCPeerConnection): Promise<"star_lan" | "relay"> => {
@@ -408,7 +409,7 @@ export const useLocalMeet = ({
   // HOST: Create connection to a student with TURN relay & pre-gathering pool
   const createHostToStudentConnection = useCallback((studentId: string): RTCPeerConnection => {
     if (studentPeersRef.current[studentId]) {
-      cleanStudentPeer(studentId);
+      cleanStudentPeer(studentId, true);
     }
 
     const isOffline = !isConnected || isLocalDaemon || (typeof navigator !== "undefined" && !navigator.onLine);
@@ -459,8 +460,8 @@ export const useLocalMeet = ({
       } else if (pc.iceConnectionState === "failed") {
         console.warn(`[LocalMeet] ICE connection failed for student ${studentId}. Waiting 6s grace period...`);
         setTimeout(() => {
-          if (studentPeersRef.current[studentId]?.iceConnectionState === "failed") {
-            cleanStudentPeer(studentId);
+          if (studentPeersRef.current[studentId] === pc && pc.iceConnectionState === "failed") {
+            cleanStudentPeer(studentId, true);
           }
         }, 6000);
       } else if (pc.iceConnectionState === "closed") {
@@ -469,10 +470,10 @@ export const useLocalMeet = ({
     };
 
     return pc;
-  }, [iceServers, sendMessage, cleanStudentPeer, setupHostDataChannel, checkPeerTopology]);
+  }, [iceServers, isConnected, isLocalDaemon, sendSignalToPeer, cleanStudentPeer, setupHostDataChannel, checkPeerTopology]);
 
   // Setup student-side LAN DataChannel for offline metadata & chat exchange
-  const setupStudentDataChannel = useCallback((dc: RTCDataChannel) => {
+  const setupStudentDataChannel = useCallback((dc: RTCDataChannel, presenterId = hostId) => {
     hostDataChannelRef.current = dc;
 
     dc.onopen = () => {
@@ -481,7 +482,7 @@ export const useLocalMeet = ({
         dc.send(
           JSON.stringify({
             type: "PEER_IDENTITY",
-            senderId: sessionId,
+            senderId: advertisedId,
             identity: identityName || "Student",
             avatar: avatarUrl || "",
             isHost: false,
@@ -495,8 +496,8 @@ export const useLocalMeet = ({
         const msg = JSON.parse(event.data);
         if (msg.type === "PEER_IDENTITY") {
           console.log(`[LocalMeet] Student received Host identity over direct LAN: ${msg.identity}`);
-          lanParticipantsRef.current[hostId] = {
-            id: hostId,
+          lanParticipantsRef.current[presenterId] = {
+            id: presenterId,
             identity: msg.identity || "Teacher",
             avatar: msg.avatar || "",
           };
@@ -507,16 +508,20 @@ export const useLocalMeet = ({
           }
         } else if (msg.type === "SIGNAL" && msg.signal) {
           if (handleSignalRef.current) {
-            handleSignalRef.current(hostId, msg.signal);
+            handleSignalRef.current(presenterId, msg.signal);
           }
         }
       } catch (err) {}
     };
 
     dc.onclose = () => {
+      if (hostDataChannelRef.current !== dc) return;
       hostDataChannelRef.current = null;
+      delete lanParticipantsRef.current[presenterId];
+      setLanParticipants(Object.values(lanParticipantsRef.current));
+      setPairedHostId("");
     };
-  }, [sessionId, hostId, identityName, avatarUrl]);
+  }, [advertisedId, hostId, identityName, avatarUrl]);
 
   // STUDENT: Create connection to the Host with health & failure monitoring
   const createStudentToHostConnection = useCallback((): RTCPeerConnection => {
@@ -636,7 +641,7 @@ export const useLocalMeet = ({
     };
 
     return pc;
-  }, [iceServers, hostId, sendMessage, setupStudentDataChannel, checkPeerTopology, isHost]);
+  }, [iceServers, hostId, isConnected, isLocalDaemon, sendSignalToPeer, setupStudentDataChannel, checkPeerTopology]);
 
   // Broadcast messages over direct LAN DataChannels (100% offline)
   const broadcastDirectMessage = useCallback(
@@ -755,40 +760,21 @@ export const useLocalMeet = ({
   }, [retryStudentConnection]);
 
   // Sync offline room to Cloudflare DO when online
-  const syncOfflineRoomToCloud = useCallback(async () => {
-    const isOfflineCreated =
-      typeof localStorage !== "undefined" &&
-      localStorage.getItem(`nukechat_offline_meet_${roomCode}`) === "true";
-    if (isOfflineCreated && isHost) {
-      try {
-        const hostKey =
-          typeof localStorage !== "undefined"
-            ? localStorage.getItem(`nukechat_host_key_${roomCode}`)
-            : null;
-        console.log(`[LocalMeet] Synchronizing offline room ${roomCode} with Cloudflare DO...`);
-        const res = await fetch(`${backendUrl}/api/room/sync`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            roomCode,
-            hostKey,
-            hostId: sessionId,
-            type: "meet",
-            expiresAt: Date.now() + 2 * 3600 * 1000,
-          }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (data && data.success) {
-          console.log(`[LocalMeet] Successfully registered/synchronized offline room ${roomCode} with Cloudflare DO!`);
-          localStorage.removeItem(`nukechat_offline_meet_${roomCode}`);
-        } else {
-          console.warn("[LocalMeet] Cloudflare DO sync response:", data);
-        }
-      } catch (e) {
-        console.warn("[LocalMeet] Auto-registration of offline room deferred:", e);
-      }
-    }
-  }, [isHost, roomCode, sessionId, backendUrl]);
+  const syncOfflineRoomToCloud = useCallback(async (signal: AbortSignal) => {
+    const hostKey = localStorage.getItem(`nukechat_host_key_${roomCode}`);
+    if (!hostKey || !expiresAt || !(Date.parse(expiresAt) > Date.now())) return false;
+    const res = await fetch(`${backendUrl}/api/room/sync`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal,
+      body: JSON.stringify({
+        roomCode, hostKey, hostId: sessionId, type: "meet", expiresAt: new Date(expiresAt).toISOString(),
+      }),
+    });
+    if (!res.ok || !(await res.json()).success || signal.aborted) return false;
+    localStorage.removeItem(`nukechat_offline_meet_${roomCode}`);
+    return true;
+  }, [roomCode, sessionId, expiresAt, backendUrl]);
 
   // Unified WAN Restored handler (called by active probe or window event)
   const handleWanRestored = useCallback(async () => {
@@ -796,10 +782,7 @@ export const useLocalMeet = ({
     internetStateRef.current = "online";
     setInternetState("online");
 
-    // 1. If room was started offline, silently publish it to Cloudflare DO so global peers can join
-    await syncOfflineRoomToCloud();
-
-    // 2. Trigger WebSocket reconnection to cloud
+    // Trigger WebSocket reconnection only after offline publication succeeds.
     if (onWanRestoredRef.current) {
       try {
         onWanRestoredRef.current();
@@ -826,7 +809,7 @@ export const useLocalMeet = ({
     if (!isHost && hostPeerRef.current && connectionTopology !== "star_lan") {
       retryStudentConnectionRef.current();
     }
-  }, [isHost, syncOfflineRoomToCloud, peerTopologyMap, connectionTopology, sendOfferToStudent]);
+  }, [isHost, peerTopologyMap, connectionTopology, sendOfferToStudent]);
 
   // Unified WAN Lost handler (called by active probe or window event)
   const handleWanLost = useCallback(() => {
@@ -838,40 +821,53 @@ export const useLocalMeet = ({
     }
   }, [isHost, connectionTopology]);
 
-  // Active WAN probe & browser event listeners
+  // Changes to the topology map must not restart the interval and reset its failure counter.
+  const wanHandlers = useRef({ handleWanRestored, handleWanLost });
   useEffect(() => {
+    wanHandlers.current = { handleWanRestored, handleWanLost };
+  }, [handleWanRestored, handleWanLost]);
+
+  useEffect(() => {
+    if (!enabled) return;
     let isMounted = true;
     let consecutiveFailures = 0;
+    let controller: AbortController | undefined;
+    let retryAt = 0;
 
     const checkWan = async () => {
+      if (controller || !isMounted) return;
+      controller = new AbortController();
+      const { signal } = controller;
+      const timeoutId = setTimeout(() => controller?.abort(), 5000);
       try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 2000);
         const res = await fetch(`${backendUrl}/api/ping?t=${Date.now()}`, {
           method: "GET",
-          signal: controller.signal,
+          signal,
           cache: "no-store",
         });
-        clearTimeout(timeoutId);
-
+        if (!res.ok || !(await res.json()).ok) throw new Error("Ping unavailable");
         if (!isMounted) return;
-
-        if (res.ok) {
-          consecutiveFailures = 0;
-          if (internetStateRef.current !== "online") {
-            console.log("[LocalMeet] Active WAN probe: internet available!");
-            handleWanRestored();
-          }
-        } else {
-          throw new Error(`HTTP ${res.status}`);
+        consecutiveFailures = 0;
+        const pending = isHost && localStorage.getItem(`nukechat_offline_meet_${roomCode}`) === "true";
+        if (pending) {
+          if (Date.now() < retryAt) return;
+          retryAt = Date.now() + 10000;
+          // WAN can already be online at mount. A failed sync must not clear the flag.
+          if (!await syncOfflineRoomToCloud(signal).catch(() => false) || !isMounted) return;
+        }
+        if (pending || internetStateRef.current !== "online") {
+          await wanHandlers.current.handleWanRestored();
         }
       } catch (err) {
         if (!isMounted) return;
         consecutiveFailures++;
         if (consecutiveFailures >= 2 && internetStateRef.current !== "offline") {
           console.log("[LocalMeet] Active WAN probe: internet disconnected. Star LAN preserved.");
-          handleWanLost();
+          wanHandlers.current.handleWanLost();
         }
+      } finally {
+        clearTimeout(timeoutId);
+        controller = undefined;
       }
     };
 
@@ -881,7 +877,8 @@ export const useLocalMeet = ({
       checkWan();
     };
     const onWindowOffline = () => {
-      handleWanLost();
+      controller?.abort();
+      wanHandlers.current.handleWanLost();
     };
 
     window.addEventListener("online", onWindowOnline);
@@ -892,11 +889,12 @@ export const useLocalMeet = ({
 
     return () => {
       isMounted = false;
+      controller?.abort();
       clearInterval(intervalId);
       window.removeEventListener("online", onWindowOnline);
       window.removeEventListener("offline", onWindowOffline);
     };
-  }, [backendUrl, handleWanRestored, handleWanLost]);
+  }, [enabled, backendUrl, roomCode, isHost, syncOfflineRoomToCloud]);
 
   // Handle incoming signaling messages with candidate queueing
   const handleSignal = useCallback(async (senderId: string, signal: any) => {
@@ -1166,14 +1164,6 @@ export const useLocalMeet = ({
     if (!isHost) return;
     setBroadcastError(null);
 
-    // Stop any previous camera hardware stream so the camera light turns off!
-    stopStreamTracks(activeCameraStreamRef.current);
-    activeCameraStreamRef.current = null;
-    stopStreamTracks(activeScreenStreamRef.current);
-    activeScreenStreamRef.current = null;
-    stopStreamTracks(localStreamRef.current);
-    localStreamRef.current = null;
-
     // Check if getDisplayMedia is supported on this browser
     if (
       typeof navigator === "undefined" ||
@@ -1186,6 +1176,8 @@ export const useLocalMeet = ({
       return;
     }
 
+    if (localStreamRef.current || activeCameraStreamRef.current || activeScreenStreamRef.current) stopBroadcast();
+    const generation = ++captureGeneration.current;
     try {
       let screen: MediaStream;
       try {
@@ -1202,6 +1194,7 @@ export const useLocalMeet = ({
           },
         });
       } catch (audioConstraintErr) {
+        if (permissionDenied(audioConstraintErr) || generation !== captureGeneration.current) throw audioConstraintErr;
         // Fallback for browsers that only accept boolean audio: true
         screen = await navigator.mediaDevices.getDisplayMedia({
           video: {
@@ -1213,7 +1206,9 @@ export const useLocalMeet = ({
         });
       }
 
+      if (generation !== captureGeneration.current) return stopStreamTracks(screen);
       activeScreenStreamRef.current = screen;
+      screen.getVideoTracks()[0].onended = () => stopBroadcast();
       const tracks: MediaStreamTrack[] = [...screen.getVideoTracks()];
 
       const screenAudioTracks = screen.getAudioTracks();
@@ -1237,6 +1232,7 @@ export const useLocalMeet = ({
               autoGainControl: true,
             },
           });
+          if (generation !== captureGeneration.current) return stopStreamTracks(micStream);
           micStreamRef.current = micStream;
           setIsMicActive(true);
         } catch (micErr) {
@@ -1247,6 +1243,7 @@ export const useLocalMeet = ({
         setIsMicActive(false);
       }
 
+      if (generation !== captureGeneration.current) return;
       let audioTrackToAdd: MediaStreamTrack | null = null;
 
       if (hasScreenAudio && micStream && micStream.getAudioTracks().length > 0) {
@@ -1260,6 +1257,7 @@ export const useLocalMeet = ({
             try {
               await audioCtx.resume();
             } catch (e) {}
+            if (generation !== captureGeneration.current) return;
           }
 
           const dest = audioCtx.createMediaStreamDestination();
@@ -1296,11 +1294,6 @@ export const useLocalMeet = ({
 
       const combinedStream = new MediaStream(tracks);
 
-      // Handle user clicking native "Stop sharing" bar
-      screen.getVideoTracks()[0].onended = () => {
-        stopBroadcast();
-      };
-
       setLocalStream(combinedStream);
       localStreamRef.current = combinedStream;
       setIsScreenSharing(true);
@@ -1312,8 +1305,8 @@ export const useLocalMeet = ({
       // Notify all students that broadcast has started/resumed so joinees auto-receive stream
       const allStudentIds = new Set([
         ...Object.keys(studentPeersRef.current),
-        ...participants.filter((p) => p.id !== sessionId).map((p) => p.id),
-        ...Object.keys(lanParticipantsRef.current).filter((id) => id !== sessionId),
+        ...participants.filter((p) => p.id !== selfId).map((p) => p.id),
+        ...Object.keys(lanParticipantsRef.current).filter((id) => id !== selfId),
       ]);
       allStudentIds.forEach((studentId) => {
         sendSignalToPeer(studentId, {
@@ -1322,9 +1315,9 @@ export const useLocalMeet = ({
         });
       });
     } catch (err: any) {
-      if (err.name === "NotAllowedError") {
-        return;
-      }
+      if (generation !== captureGeneration.current) return;
+      stopBroadcast();
+      if (permissionDenied(err)) return;
       if (err.name === "NotSupportedError" || err.message?.includes("not supported")) {
         setBroadcastError(
           "Screen sharing is not supported on this mobile device. You can use Camera Mode below to stream your whiteboard/notes, or use a laptop/desktop computer."
@@ -1354,6 +1347,7 @@ export const useLocalMeet = ({
       };
       return await navigator.mediaDevices.getUserMedia(constraints);
     } catch (err1) {
+      if (permissionDenied(err1)) throw err1;
       console.warn(`[LocalMeet] Primary camera constraints failed for ${facing}:`, err1);
     }
 
@@ -1368,6 +1362,7 @@ export const useLocalMeet = ({
         audio: false,
       });
     } catch (err2) {
+      if (permissionDenied(err2)) throw err2;
       console.warn(`[LocalMeet] Direct facingMode failed for ${facing}:`, err2);
     }
 
@@ -1378,6 +1373,7 @@ export const useLocalMeet = ({
         audio: false,
       });
     } catch (err3) {
+      if (permissionDenied(err3)) throw err3;
       console.warn(`[LocalMeet] Exact facingMode failed for ${facing}:`, err3);
     }
 
@@ -1393,16 +1389,11 @@ export const useLocalMeet = ({
     if (!isHost) return;
     setBroadcastError(null);
 
-    // Stop any previous camera or screen streams first
-    stopStreamTracks(activeCameraStreamRef.current);
-    activeCameraStreamRef.current = null;
-    stopStreamTracks(activeScreenStreamRef.current);
-    activeScreenStreamRef.current = null;
-    stopStreamTracks(localStreamRef.current);
-    localStreamRef.current = null;
-
+    if (localStreamRef.current || activeCameraStreamRef.current || activeScreenStreamRef.current) stopBroadcast();
+    const generation = ++captureGeneration.current;
     try {
       const cameraStream = await getCameraStream(facingMode);
+      if (generation !== captureGeneration.current) return stopStreamTracks(cameraStream);
       activeCameraStreamRef.current = cameraStream;
 
       // Lock optical zoom to 1.0x if available (prevent defaulting to 0.5x ultra-wide sensor)
@@ -1420,6 +1411,7 @@ export const useLocalMeet = ({
       }
 
       // Handle track stop
+      if (generation !== captureGeneration.current) return;
       cameraStream.getVideoTracks()[0].onended = () => {
         stopBroadcast();
       };
@@ -1434,6 +1426,7 @@ export const useLocalMeet = ({
               autoGainControl: true,
             },
           });
+          if (generation !== captureGeneration.current) return stopStreamTracks(micStream);
           micStreamRef.current = micStream;
           setIsMicActive(true);
         } catch (micErr) {
@@ -1444,6 +1437,7 @@ export const useLocalMeet = ({
         setIsMicActive(false);
       }
 
+      if (generation !== captureGeneration.current) return;
       const tracks: MediaStreamTrack[] = [...cameraStream.getVideoTracks()];
       if (micStream && micStream.getAudioTracks().length > 0) {
         tracks.push(micStream.getAudioTracks()[0]);
@@ -1463,8 +1457,8 @@ export const useLocalMeet = ({
       // Notify all students that broadcast has started/resumed so joinees auto-receive stream
       const allStudentIds = new Set([
         ...Object.keys(studentPeersRef.current),
-        ...participants.filter((p) => p.id !== sessionId).map((p) => p.id),
-        ...Object.keys(lanParticipantsRef.current).filter((id) => id !== sessionId),
+        ...participants.filter((p) => p.id !== selfId).map((p) => p.id),
+        ...Object.keys(lanParticipantsRef.current).filter((id) => id !== selfId),
       ]);
       allStudentIds.forEach((studentId) => {
         sendSignalToPeer(studentId, {
@@ -1473,6 +1467,8 @@ export const useLocalMeet = ({
         });
       });
     } catch (err: any) {
+      if (generation !== captureGeneration.current) return;
+      stopBroadcast();
       setBroadcastError(`Camera permission denied or camera unavailable: ${err.message || "Please allow camera access."}`);
     }
   };
@@ -1482,7 +1478,8 @@ export const useLocalMeet = ({
     if (!isHost || broadcastSource !== "camera") return;
     setBroadcastError(null);
 
-    const nextMode: "environment" | "user" = cameraFacingMode === "environment" ? "user" : "environment";
+    const generation = ++captureGeneration.current;
+    let nextMode: "environment" | "user" = cameraFacingMode === "environment" ? "user" : "environment";
     console.log(`[LocalMeet] Switching camera facingMode from ${cameraFacingMode} to ${nextMode}...`);
 
     // 1. Find existing video and audio tracks
@@ -1503,21 +1500,27 @@ export const useLocalMeet = ({
 
     // 3. Small pause (80ms) for mobile OS camera HAL to release previous sensor
     await new Promise((resolve) => setTimeout(resolve, 80));
+    if (generation !== captureGeneration.current) return;
 
     // 4. Acquire new camera stream with next facing mode
     let newCameraStream: MediaStream;
     try {
       newCameraStream = await getCameraStream(nextMode);
     } catch (err: any) {
+      if (generation !== captureGeneration.current) return;
       console.error("[LocalMeet] Camera switch error:", err);
       setBroadcastError(`Camera switch failed: ${err.message || "Device unavailable"}`);
+      if (permissionDenied(err)) return stopBroadcast();
       try {
+        nextMode = cameraFacingMode;
         newCameraStream = await getCameraStream(cameraFacingMode);
       } catch (recoverErr) {
+        if (generation === captureGeneration.current) stopBroadcast();
         return;
       }
     }
 
+    if (generation !== captureGeneration.current) return stopStreamTracks(newCameraStream);
     const newVideoTrack = newCameraStream.getVideoTracks()[0];
     if (!newVideoTrack) return;
 
@@ -1550,8 +1553,9 @@ export const useLocalMeet = ({
   // Cycle through available back camera lenses (e.g. 1x, 2x, 0.5x)
   const cycleCameraLens = async () => {
     if (!isHost || broadcastSource !== "camera") return;
+    const generation = ++captureGeneration.current;
     const backCameras = await getAvailableBackCameras();
-    if (backCameras.length <= 1) return;
+    if (backCameras.length <= 1 || generation !== captureGeneration.current) return;
     const currentTrack = activeCameraStreamRef.current?.getVideoTracks()[0];
     const currentDeviceId = currentTrack?.getSettings()?.deviceId;
     const currentIndex = backCameras.findIndex((c) => c.deviceId === currentDeviceId);
@@ -1564,6 +1568,7 @@ export const useLocalMeet = ({
         currentTrack.stop();
       }
       await new Promise((r) => setTimeout(r, 80));
+      if (generation !== captureGeneration.current) return;
 
       const constraints: MediaStreamConstraints = {
         video: {
@@ -1575,6 +1580,7 @@ export const useLocalMeet = ({
         audio: false,
       };
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      if (generation !== captureGeneration.current) return stopStreamTracks(stream);
       const newVTrack = stream.getVideoTracks()[0];
       if (!newVTrack) return;
       newVTrack.onended = () => stopBroadcast();
@@ -1585,11 +1591,16 @@ export const useLocalMeet = ({
       setLocalStream(newStream);
       localStreamRef.current = newStream;
       pushTracksToAllStudents(newStream);
-    } catch (e) {}
+    } catch (e) {
+      if (generation !== captureGeneration.current) return;
+      stopBroadcast();
+      setBroadcastError("Camera switch failed. Start the broadcast again to retry.");
+    }
   };
 
   // HOST: Stop Broadcast (explicitly stops ALL hardware tracks on all streams)
   const stopBroadcast = () => {
+    captureGeneration.current++;
     // Close WebAudio mixer context if active
     if (audioMixerContextRef.current) {
       try {
@@ -1613,11 +1624,12 @@ export const useLocalMeet = ({
     setBroadcastSource(null);
     setIsHostPresenting(false);
 
+    if (!isHost) return;
     // Notify each student that broadcast has stopped so their screen unfreezes and resets immediately
     const allStudentIds = new Set([
       ...Object.keys(studentPeersRef.current),
-      ...participants.filter((p) => p.id !== sessionId).map((p) => p.id),
-      ...Object.keys(lanParticipantsRef.current).filter((id) => id !== sessionId),
+      ...participants.filter((p) => p.id !== selfId).map((p) => p.id),
+      ...Object.keys(lanParticipantsRef.current).filter((id) => id !== selfId),
     ]);
     allStudentIds.forEach((studentId) => {
       sendSignalToPeer(studentId, {
@@ -1630,7 +1642,8 @@ export const useLocalMeet = ({
 
   // HOST: Toggle Microphone (mutates .enabled on mic track so VIDEO and SCREEN AUDIO are NEVER interrupted)
   const toggleMic = async () => {
-    if (!isHost) return;
+    if (!isHost || !localStreamRef.current) return;
+    const generation = captureGeneration.current;
 
     // 1. If micStream already exists, toggle its track .enabled state!
     if (micStreamRef.current && micStreamRef.current.getAudioTracks().length > 0) {
@@ -1657,6 +1670,7 @@ export const useLocalMeet = ({
           autoGainControl: true,
         },
       });
+      if (generation !== captureGeneration.current || micStreamRef.current) return stopStreamTracks(mic);
       micStreamRef.current = mic;
       const micTrack = mic.getAudioTracks()[0];
       micTrack.enabled = true;
@@ -1709,10 +1723,12 @@ export const useLocalMeet = ({
 
   // When a student joins or rejoins the room
   const handleRoomJoined = useCallback(
-    (joiningId: string, _identity: string, _avatar: string, participantsList: any[]) => {
+    (joiningId: string, _identity: string, _avatar: string, participantsList: any[], currentId = selfId) => {
+      // Wait for React to commit the server-assigned role and roster on self join.
+      if (!enabled || (joiningId === currentId && currentId !== selfId)) return;
       if (isHost) {
         participantsList.forEach((p) => {
-          if (p.id !== sessionId) {
+          if (p.id !== currentId) {
             const pc = studentPeersRef.current[p.id];
             const isConnected = pc && (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed");
             const isStale =
@@ -1738,7 +1754,7 @@ export const useLocalMeet = ({
         // STUDENT: Only initiate connection if THIS client itself just joined and is not yet connected
         const currentPc = hostPeerRef.current;
         const isConnected = currentPc && (currentPc.iceConnectionState === "connected" || currentPc.iceConnectionState === "completed");
-        if (joiningId === sessionId && hostId && !isConnected) {
+        if (joiningId === currentId && hostId && !isConnected) {
           createStudentToHostConnection();
           sendSignalToPeer(hostId, {
             type: "reconnect-request",
@@ -1746,12 +1762,12 @@ export const useLocalMeet = ({
         }
       }
     },
-    [isHost, sessionId, hostId, createHostToStudentConnection, sendOfferToStudent, createStudentToHostConnection, sendSignalToPeer]
+    [enabled, isHost, selfId, hostId, createHostToStudentConnection, sendOfferToStudent, createStudentToHostConnection, sendSignalToPeer]
   );
 
   // When hostId is discovered or changes, connect immediately and request stream
   useEffect(() => {
-    if (!isHost && hostId) {
+    if (enabled && !isHost && hostId && isConnected) {
       const currentPc = hostPeerRef.current;
       const isConnected =
         currentPc &&
@@ -1768,13 +1784,13 @@ export const useLocalMeet = ({
         type: "reconnect-request",
       });
     }
-  }, [isHost, hostId, createStudentToHostConnection, sendSignalToPeer]);
+  }, [enabled, isHost, hostId, isConnected, createStudentToHostConnection, sendSignalToPeer]);
 
   // When Host rejoins or new participants appear without a connection, establish connection
   useEffect(() => {
     if (isHost && participants) {
       participants.forEach((p) => {
-        if (p.id !== sessionId) {
+        if (p.id !== selfId) {
           let pc = studentPeersRef.current[p.id];
           if (!pc || pc.signalingState === "closed") {
             pc = createHostToStudentConnection(p.id);
@@ -1783,7 +1799,7 @@ export const useLocalMeet = ({
         }
       });
     }
-  }, [isHost, participants, sessionId, createHostToStudentConnection, sendOfferToStudent]);
+  }, [isHost, participants, selfId, createHostToStudentConnection, sendOfferToStudent]);
 
   // When a peer leaves
   const handlePeerLeft = useCallback((departedId: string) => {
@@ -1841,7 +1857,7 @@ export const useLocalMeet = ({
 
   // Student checks connection topology to Host
   useEffect(() => {
-    if (isHost) return;
+    if (!enabled || isHost) return;
 
     const interval = setInterval(async () => {
       const pc = hostPeerRef.current;
@@ -1854,47 +1870,41 @@ export const useLocalMeet = ({
     }, 4000);
 
     return () => clearInterval(interval);
-  }, [isHost, checkPeerTopology]);
+  }, [enabled, isHost, checkPeerTopology]);
 
   // Cleanup on unmount
   useEffect(() => {
+    if (!enabled) return;
     return () => {
       stopBroadcast();
       if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
       Object.values(studentPeersRef.current).forEach((pc) => pc.close());
+      studentPeersRef.current = {};
+      offlineOfferPeerRef.current?.pc.close();
+      offlineOfferPeerRef.current = null;
       if (hostPeerRef.current) {
         hostPeerRef.current.close();
+        hostPeerRef.current = null;
       }
     };
-  }, []);
+  }, [enabled]);
 
   // 1. Host generates QR code string for offline attendee pairing (Zero-Daemon)
-  const generateOfflineOfferQr = useCallback(async (targetPeerId = "offline-peer-1"): Promise<string> => {
+  const generateOfflineOfferQr = useCallback(async (): Promise<string> => {
     // When offline, use empty iceServers so WebRTC gathers local LAN host candidates immediately without STUN timeout
     const pc = new RTCPeerConnection({
       iceServers: [],
     });
-    offlineOfferPeerRef.current = pc;
-    studentPeersRef.current[targetPeerId] = pc;
-    studentCandidatesQueueRef.current[targetPeerId] = [];
-
-    try {
-      const dc = pc.createDataChannel("localmeet-sync", { ordered: true });
-      setupHostDataChannel(targetPeerId, dc);
-    } catch (e) {}
+    offlineOfferPeerRef.current?.pc.close();
+    const dc = pc.createDataChannel("localmeet-sync", { ordered: true });
+    // Pending offers are not viewers. Bind this connection once the answer identifies the attendee.
+    offlineOfferPeerRef.current = { pc, dc };
 
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((track) => {
         pc.addTrack(track, localStreamRef.current!);
       });
     }
-
-    pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
-        setPeerTopologyMap((prev) => ({ ...prev, [targetPeerId]: "star_lan" }));
-        setActiveViewersCount(Object.keys(studentPeersRef.current).length);
-      }
-    };
 
     const candidateLines: string[] = [];
     const gatheringDonePromise = new Promise<void>((resolve) => {
@@ -1930,15 +1940,15 @@ export const useLocalMeet = ({
         }
       }
     }
-    return createOfferQrString(roomCode, sessionId, finalOfferSdp);
-  }, [roomCode, sessionId, setupHostDataChannel]);
+    return createOfferQrString(roomCode, advertisedId, finalOfferSdp);
+  }, [roomCode, advertisedId]);
 
   // 2. Student applies Host's Offer QR and generates Answer QR string (Zero-Daemon)
   const applyOfflineOfferAndGenerateAnswerQr = useCallback(
     async (rawQrString: string): Promise<string | null> => {
       try {
         const parsed = await parsePairingQr(rawQrString);
-        if (!parsed || parsed.type !== "offer") {
+        if (!parsed || parsed.type !== "offer" || parsed.roomCode !== roomCode.toUpperCase()) {
           console.warn("[LocalMeet] Invalid Offer QR code scanned.");
           return null;
         }
@@ -1953,7 +1963,8 @@ export const useLocalMeet = ({
         hostPeerRef.current = pc;
 
         pc.ondatachannel = (event) => {
-          setupStudentDataChannel(event.channel);
+          setPairedHostId(parsed.hostId);
+          setupStudentDataChannel(event.channel, parsed.hostId);
         };
 
         pc.ontrack = (event) => {
@@ -2013,13 +2024,13 @@ export const useLocalMeet = ({
             }
           }
         }
-        return createAnswerQrString(roomCode, sessionId, finalAnswerSdp);
+        return createAnswerQrString(roomCode, advertisedId, finalAnswerSdp);
       } catch (err: any) {
         console.error("[LocalMeet] applyOfflineOfferAndGenerateAnswerQr error:", err);
         return null;
       }
     },
-    [roomCode, sessionId, setupStudentDataChannel]
+    [roomCode, advertisedId, setupStudentDataChannel]
   );
 
   // 3. Host applies Student's Answer QR string to complete handshake (Zero-Daemon)
@@ -2027,36 +2038,22 @@ export const useLocalMeet = ({
     async (rawQrString: string): Promise<boolean> => {
       try {
         const parsed = await parsePairingQr(rawQrString);
-        if (!parsed || parsed.type !== "answer") {
+        if (!parsed || parsed.type !== "answer" || parsed.roomCode !== roomCode.toUpperCase()) {
           console.warn("[LocalMeet] Invalid Answer QR code scanned:", parsed?.type);
           return false;
         }
 
-        // Find the pending peer connection waiting for an answer
-        const pendingPeer =
-          offlineOfferPeerRef.current ||
-          studentPeersRef.current["offline-peer-1"] ||
-          Object.values(studentPeersRef.current).find((p) => p.signalingState === "have-local-offer") ||
-          Object.values(studentPeersRef.current)[0];
-
-        if (!pendingPeer) {
-          console.warn("[LocalMeet] No pending host peer connection to apply answer to.");
-          return false;
-        }
-
-        if (pendingPeer.signalingState !== "have-local-offer") {
-          console.log("[LocalMeet] Pending peer state:", pendingPeer.signalingState);
-          if (pendingPeer.signalingState === "stable") {
-            return true;
-          }
-        }
-
-        await pendingPeer.setRemoteDescription(new RTCSessionDescription({ type: "answer", sdp: parsed.sdp }));
-        const targetSid = parsed.studentId || "offline-peer-1";
-        studentPeersRef.current[targetSid] = pendingPeer;
-        if (studentDataChannelsRef.current["offline-peer-1"]) {
-          studentDataChannelsRef.current[targetSid] = studentDataChannelsRef.current["offline-peer-1"];
-        }
+        const pending = offlineOfferPeerRef.current;
+        if (!pending || pending.pc.signalingState !== "have-local-offer") return false;
+        const targetSid = parsed.studentId;
+        if (targetSid === advertisedId || targetSid in Object.prototype) return false;
+        await pending.pc.setRemoteDescription(new RTCSessionDescription({ type: "answer", sdp: parsed.sdp }));
+        if (offlineOfferPeerRef.current !== pending) return false;
+        offlineOfferPeerRef.current = null;
+        cleanStudentPeer(targetSid, true);
+        studentPeersRef.current[targetSid] = pending.pc;
+        studentCandidatesQueueRef.current[targetSid] = [];
+        setupHostDataChannel(targetSid, pending.dc);
         setPeerTopologyMap((prev) => ({ ...prev, [targetSid]: "star_lan" }));
         setActiveViewersCount(Object.keys(studentPeersRef.current).length);
         return true;
@@ -2065,11 +2062,13 @@ export const useLocalMeet = ({
         return false;
       }
     },
-    []
+    [advertisedId, roomCode, cleanStudentPeer, setupHostDataChannel]
   );
 
   return {
     isHost,
+    advertisedId,
+    pairedHostId,
     isScreenSharing,
     isMicActive,
     isHostPresenting,

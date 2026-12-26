@@ -85,7 +85,7 @@ export const IdentitySetup: React.FC<IdentitySetupProps> = ({
         <div className="space-y-3 pt-1">
           <button
             onClick={onConfirm}
-            disabled={isConnecting}
+            disabled={isConnecting || !identityName.trim()}
             className="w-full py-3 bg-[#6366F1] hover:bg-[#4F46E5] text-white font-semibold text-xs tracking-wider uppercase rounded-full shadow-md shadow-indigo-600/10 disabled:opacity-50 flex items-center justify-center gap-2 active:scale-[0.98] active:translate-y-[1px] transition-all duration-200"
           >
             <Users className="w-4 h-4" />

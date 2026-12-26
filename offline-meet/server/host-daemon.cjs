@@ -15,11 +15,37 @@ const CLIENT_DIST_DIR = fs.existsSync(FRONTEND_DIST_DIR)
 const CERT_PFX_PATH = path.join(__dirname, "certs/cert.pfx");
 
 // 1. Detect Network Interfaces
-const network = getLocalNetworkAddresses();
-const primaryNet = network.primary;
+const primaryNet = require.main === module ? getLocalNetworkAddresses().primary : {};
 
 // Multi-room in-memory registry
 const rooms = new Map();
+const ROOM_LIFETIME = 2 * 60 * 60 * 1000;
+const MAX_PARTICIPANTS = 60;
+const validCode = (code) => typeof code === "string" && /^[a-zA-Z0-9-]{4,12}$/.test(code);
+
+function closeRoom(room, type) {
+  if (rooms.get(room.roomCode) !== room) return;
+  rooms.delete(room.roomCode);
+  clearTimeout(room.expiration);
+  const peers = [...room.participants.values()];
+  room.participants.clear();
+  room.handsRaised.clear();
+  room.votes.clear();
+  for (const { ws } of peers) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type, senderId: "server", timestamp: Date.now(), payload: {} }));
+      ws.close(1000, type);
+    }
+  }
+}
+
+function scheduleExpiry(room, empty = false) {
+  clearTimeout(room.expiration);
+  const remaining = Date.parse(room.expiresAt) - Date.now();
+  room.expiration = setTimeout(() => closeRoom(room, "ROOM_EXPIRED"),
+    empty ? Math.min(remaining, 5 * 60 * 1000) : remaining);
+  room.expiration.unref();
+}
 
 function getOrCreateRoom(code, initialHostKey = null) {
   const normCode = (code || "MEET01").toUpperCase();
@@ -33,9 +59,10 @@ function getOrCreateRoom(code, initialHostKey = null) {
       broadcastType: null, // "camera" | "screen"
       participants: new Map(), // sessionId => { id, identity, avatar, ws, isHost, joinedAt }
       handsRaised: new Set(),
-      messages: [],
-      logs: [],
+      votes: new Set(),
+      expiresAt: new Date(Date.now() + ROOM_LIFETIME).toISOString(),
     });
+    scheduleExpiry(rooms.get(normCode));
   }
   return rooms.get(normCode);
 }
@@ -63,12 +90,15 @@ const MIME_TYPES = {
 function readJsonBody(req) {
   return new Promise((resolve) => {
     let data = "";
-    req.on("data", (chunk) => (data += chunk));
+    req.on("data", (chunk) => {
+      if (data.length <= 16384) data += chunk;
+    });
     req.on("end", () => {
       try {
-        resolve(JSON.parse(data));
+        const value = data.length <= 16384 && JSON.parse(data);
+        resolve(value && typeof value === "object" && !Array.isArray(value) ? value : null);
       } catch (e) {
-        resolve({});
+        resolve(null);
       }
     });
   });
@@ -76,8 +106,12 @@ function readJsonBody(req) {
 
 // 3. HTTP Request Handler (Serves NukeChat PWA and Local Offline API)
 async function handleHttpRequest(req, res) {
-  const parsedUrl = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+  const parsedUrl = new URL(req.url, "http://localhost");
   const pathname = parsedUrl.pathname;
+  const error = (status, message) => {
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ success: false, error: message }));
+  };
 
   // CORS headers for local LAN communication across all devices
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -94,7 +128,7 @@ async function handleHttpRequest(req, res) {
   // API: ICE Servers
   if (pathname === "/api/ice-servers") {
     res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] }));
+    res.end(JSON.stringify({ success: true, iceServers: [] }));
     return;
   }
 
@@ -116,7 +150,7 @@ async function handleHttpRequest(req, res) {
 
   // API: Room Status
   if (pathname === "/api/room/status" || pathname.startsWith("/api/room/status/")) {
-    const pathCode = pathname.replace("/api/room/status/", "");
+    const pathCode = pathname.slice("/api/room/status/".length);
     const queryRoom = (pathCode || parsedUrl.searchParams.get("room") || "").toUpperCase();
     const room = rooms.get(queryRoom);
     if (!room) {
@@ -147,7 +181,13 @@ async function handleHttpRequest(req, res) {
   // API: Offline Room Creation
   if (pathname === "/api/room/create" && req.method === "POST") {
     const body = await readJsonBody(req);
-    const code = (body.publicCode || Math.floor(100000 + Math.random() * 900000).toString()).toUpperCase();
+    if (!body || (body.type !== undefined && body.type !== "meet") ||
+        (body.publicCode !== undefined && !validCode(body.publicCode)) ||
+        (body.hostKey !== undefined && (typeof body.hostKey !== "string" || !body.hostKey))) {
+      return error(400, "Invalid Meet room parameters");
+    }
+    const code = (body.publicCode || crypto.randomInt(100000, 1000000).toString()).toUpperCase();
+    if (rooms.has(code)) return error(409, "Room already exists");
     const hostKey = body.hostKey || crypto.randomUUID();
     const room = getOrCreateRoom(code, hostKey);
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -156,7 +196,7 @@ async function handleHttpRequest(req, res) {
         success: true,
         roomCode: room.roomCode,
         type: "meet",
-        expiresAt: new Date(Date.now() + 2 * 3600 * 1000).toISOString(),
+        expiresAt: room.expiresAt,
         salt: "offline-salt",
         hostKey: room.hostKey,
       })
@@ -167,26 +207,31 @@ async function handleHttpRequest(req, res) {
   // API: Offline Room Join
   if (pathname === "/api/room/join" && req.method === "POST") {
     const body = await readJsonBody(req);
-    const code = (body.roomCode || "").toUpperCase();
+    if (!validCode(body?.roomCode)) return error(400, "Invalid room code");
+    const code = body.roomCode.toUpperCase();
     if (!rooms.has(code)) {
       res.writeHead(404, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ success: false, error: "Room not found on local daemon" }));
       return;
     }
     const room = rooms.get(code);
+    if (room.participants.size >= MAX_PARTICIPANTS) return error(403, "Room full");
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(
       JSON.stringify({
         success: true,
         roomCode: room.roomCode,
         type: "meet",
-        expiresAt: new Date(Date.now() + 2 * 3600 * 1000).toISOString(),
+        expiresAt: room.expiresAt,
+        participantCount: room.participants.size,
         salt: "offline-salt",
         hostId: room.hostId,
       })
     );
     return;
   }
+
+  if (pathname.startsWith("/api/")) return error(404, "Unknown offline API");
 
   // Serve Static Client Files from CLIENT_DIST_DIR with SPA fallback
   let filePath = path.join(CLIENT_DIST_DIR, pathname === "/" ? "index.html" : pathname);
@@ -225,7 +270,7 @@ async function handleHttpRequest(req, res) {
 
 // 4. Create HTTPS and HTTP Servers
 let httpsServer = null;
-if (fs.existsSync(CERT_PFX_PATH)) {
+if (require.main === module && fs.existsSync(CERT_PFX_PATH)) {
   try {
     httpsServer = https.createServer(
       {
@@ -242,7 +287,7 @@ if (fs.existsSync(CERT_PFX_PATH)) {
 const httpServer = http.createServer(handleHttpRequest);
 
 // 5. Shared WebSocket Signaling Server attached to both ports
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 65536 });
 
 function handleUpgrade(req, socket, head) {
   wss.handleUpgrade(req, socket, head, (ws) => {
@@ -255,7 +300,7 @@ if (httpsServer) {
   httpsServer.on("upgrade", handleUpgrade);
 }
 
-wss.on("connection", (ws, req) => {
+function handleConnection(ws, req) {
   const parsedUrl = new URL(req.url, "http://localhost");
   const pathParts = parsedUrl.pathname.split("/").filter(Boolean);
 
@@ -266,46 +311,29 @@ wss.on("connection", (ws, req) => {
     roomCode = parsedUrl.searchParams.get("room").toUpperCase();
   }
 
-  const room = getOrCreateRoom(roomCode);
   const sessionId = parsedUrl.searchParams.get("sessionId") || crypto.randomUUID();
-  let participantName = parsedUrl.searchParams.get("identity") || "Attendee";
-  let participantAvatar = parsedUrl.searchParams.get("avatar") || "";
+  const participantName = parsedUrl.searchParams.get("identity") || "Attendee";
+  const participantAvatar = parsedUrl.searchParams.get("avatar") || "";
   const providedHostKey = parsedUrl.searchParams.get("hostKey");
-  const isHostKeyMatch = !!(providedHostKey && room.hostKey && providedHostKey === room.hostKey);
-
-  // Check if an existing host is currently connected and active
-  const existingHost = room.hostId ? room.participants.get(room.hostId) : null;
-  const isHostAlive = existingHost && existingHost.ws && existingHost.ws.readyState === WebSocket.OPEN;
-
-  // A participant is host IF AND ONLY IF:
-  // 1. Same sessionId as existing host (reconnection)
-  // 2. Matching hostKey AND the previous host is no longer actively connected (failover / restore)
-  // 3. Very first connection setting up an ad-hoc room with isHost=true
-  let isHost = false;
-  if (sessionId === room.hostId) {
-    isHost = true;
+  const adHocHost = !rooms.has(roomCode) && parsedUrl.searchParams.get("isHost") === "true";
+  if (!validCode(roomCode) || (!rooms.has(roomCode) && !providedHostKey && !adHocHost)) {
+    return ws.close(1008, "Room not found");
+  }
+  const room = getOrCreateRoom(roomCode, providedHostKey);
+  const previous = room.participants.get(sessionId);
+  if (!previous && room.participants.size >= MAX_PARTICIPANTS) return ws.close(1008, "Room full");
+  const publicId = previous?.id || crypto.randomUUID();
+  const isHost = (adHocHost || room.hostKey === providedHostKey) &&
+    (!room.hostId || room.hostId === publicId);
+  if (previous?.isHost && !isHost) return ws.close(1008, "Presenter session mismatch");
+  if (isHost) {
+    room.hostId = publicId;
     room.hostName = participantName;
-  } else if (isHostKeyMatch) {
-    if (!isHostAlive) {
-      isHost = true;
-      room.hostId = sessionId;
-      room.hostName = participantName;
-      log(`[WS] Host role reclaimed by ${participantName} (${sessionId})`);
-    } else {
-      log(`[WS] ${participantName} provided hostKey but active host (${room.hostId}) is already connected. Joining as attendee.`);
-      isHost = false;
-    }
-  } else if (!room.hostId && parsedUrl.searchParams.get("isHost") === "true") {
-    isHost = true;
-    room.hostId = sessionId;
-    room.hostName = participantName;
-    if (providedHostKey) {
-      room.hostKey = providedHostKey;
-    }
   }
 
+  scheduleExpiry(room);
   room.participants.set(sessionId, {
-    id: sessionId,
+    id: publicId,
     identity: participantName,
     avatar: participantAvatar,
     isHost,
@@ -313,13 +341,16 @@ wss.on("connection", (ws, req) => {
     joinedAt: Date.now(),
   });
 
-  log(`[WS] ${participantName} (${sessionId}) joined room ${roomCode} (isHost: ${isHost})`);
+  previous?.ws.close(1000, "Session replaced");
 
   const activeParticipants = Array.from(room.participants.values()).map((p) => ({
     id: p.id,
     identity: p.identity,
     avatar: p.avatar,
     isHost: p.isHost,
+    joinedAt: p.joinedAt,
+    isActive: true,
+    handRaised: room.handsRaised.has(p.id),
   }));
 
   const broadcastRoom = (msg, excludeId = null) => {
@@ -337,9 +368,10 @@ wss.on("connection", (ws, req) => {
   ws.send(
     JSON.stringify({
       type: "ROOM_JOINED",
-      senderId: sessionId,
+      senderId: publicId,
       timestamp: Date.now(),
       payload: {
+        selfPublicId: publicId,
         identity: participantName,
         avatar: participantAvatar,
         joinedAt: Date.now(),
@@ -355,7 +387,7 @@ wss.on("connection", (ws, req) => {
   broadcastRoom(
     {
       type: "ROOM_JOINED",
-      senderId: sessionId,
+      senderId: publicId,
       timestamp: Date.now(),
       payload: {
         identity: participantName,
@@ -368,26 +400,45 @@ wss.on("connection", (ws, req) => {
     sessionId
   );
 
+  const broadcastVotes = () => {
+    broadcastRoom({
+      type: "NUKE_VOTE_CAST", senderId: "server", timestamp: Date.now(),
+      payload: {
+        votesCount: room.votes.size,
+        neededVotes: Math.floor(room.participants.size / 2) + 1,
+        votedParticipantIds: [...room.votes],
+      },
+    });
+  };
+  broadcastVotes();
+
   ws.on("message", (raw) => {
+    if (room.participants.get(sessionId)?.ws !== ws) return;
     try {
       const envelope = JSON.parse(raw);
 
       switch (envelope.type) {
+        case "NUKE_VOTE_CAST": {
+          room.votes.add(publicId);
+          broadcastVotes();
+          if (room.votes.size > room.participants.size / 2) closeRoom(room, "ROOM_NUKED");
+          break;
+        }
         case "SIGNAL": {
           // Relays WebRTC SDP Offer, SDP Answer, and ICE Candidate directly to target peer
           const targetId = envelope.payload?.targetId || envelope.targetId;
           const signal = envelope.payload?.signal !== undefined ? envelope.payload.signal : envelope.signal;
 
-          if (targetId && room.participants.has(targetId)) {
-            const target = room.participants.get(targetId);
+          if (targetId) {
+            const target = Array.from(room.participants.values()).find((p) => p.id === targetId);
             if (target && target.ws.readyState === WebSocket.OPEN) {
               target.ws.send(
                 JSON.stringify({
                   type: "SIGNAL",
-                  senderId: sessionId,
+                  senderId: publicId,
                   timestamp: Date.now(),
                   payload: {
-                    senderId: sessionId,
+                    senderId: publicId,
                     signal: signal,
                   },
                 })
@@ -399,19 +450,18 @@ wss.on("connection", (ws, req) => {
 
         case "MESSAGE_SENT": {
           const text = envelope.payload?.text || "";
+          if (typeof text !== "string" || !text.trim()) break;
           const msgObj = {
             messageId: envelope.payload?.messageId || crypto.randomUUID(),
-            senderId: sessionId,
+            senderId: publicId,
             senderName: participantName,
             avatar: participantAvatar,
             text,
             timestamp: Date.now(),
           };
-          room.messages.push(msgObj);
-          if (room.messages.length > 500) room.messages.shift();
           broadcastRoom({
             type: "MESSAGE_BROADCAST",
-            senderId: sessionId,
+            senderId: publicId,
             timestamp: Date.now(),
             payload: msgObj,
           });
@@ -421,16 +471,16 @@ wss.on("connection", (ws, req) => {
         case "HAND_RAISE": {
           const raised = !!envelope.payload?.raised;
           if (raised) {
-            room.handsRaised.add(sessionId);
+            room.handsRaised.add(publicId);
           } else {
-            room.handsRaised.delete(sessionId);
+            room.handsRaised.delete(publicId);
           }
           broadcastRoom({
             type: "HAND_RAISE_UPDATE",
-            senderId: sessionId,
+            senderId: publicId,
             timestamp: Date.now(),
             payload: {
-              sessionId,
+              sessionId: publicId,
               name: participantName,
               raised,
               handsCount: room.handsRaised.size,
@@ -440,13 +490,13 @@ wss.on("connection", (ws, req) => {
         }
 
         case "BROADCAST_STATUS": {
-          if (isHost || sessionId === room.hostId) {
+          if (isHost) {
             room.isBroadcasting = !!envelope.payload?.isBroadcasting;
             room.broadcastType = envelope.payload?.broadcastType || null;
             log(`[Broadcast] Room ${roomCode} status: ${room.isBroadcasting ? "STREAMING" : "STOPPED"}`);
             broadcastRoom({
               type: "STREAM_STATUS",
-              senderId: sessionId,
+              senderId: publicId,
               timestamp: Date.now(),
               payload: {
                 isBroadcasting: room.isBroadcasting,
@@ -459,7 +509,7 @@ wss.on("connection", (ws, req) => {
         }
 
         case "HEARTBEAT": {
-          // Keep-alive acknowledgment
+          ws.send(JSON.stringify({ type: "PONG", senderId: "server", timestamp: Date.now(), payload: {} }));
           break;
         }
       }
@@ -469,22 +519,29 @@ wss.on("connection", (ws, req) => {
   });
 
   ws.on("close", () => {
+    if (room.participants.get(sessionId)?.ws !== ws) return;
     room.participants.delete(sessionId);
-    room.handsRaised.delete(sessionId);
+    room.handsRaised.delete(publicId);
+    room.votes.delete(publicId);
+    if (!room.participants.size) scheduleExpiry(room, true);
 
     const remaining = Array.from(room.participants.values()).map((p) => ({
       id: p.id,
       identity: p.identity,
       avatar: p.avatar,
       isHost: p.isHost,
+      joinedAt: p.joinedAt,
+      isActive: true,
+      handRaised: room.handsRaised.has(p.id),
     }));
 
-    if (sessionId === room.hostId) {
-      log(`[WS] Host disconnected from room ${roomCode} (retaining host authority for host return)`);
+    if (publicId === room.hostId) {
+      room.hostId = null;
       room.isBroadcasting = false;
+      room.broadcastType = null;
       broadcastRoom({
         type: "STREAM_STATUS",
-        senderId: sessionId,
+        senderId: publicId,
         timestamp: Date.now(),
         payload: {
           isBroadcasting: false,
@@ -492,23 +549,27 @@ wss.on("connection", (ws, req) => {
           hostId: room.hostId,
         },
       });
-    } else {
-      log(`[WS] ${participantName} disconnected from room ${roomCode}`);
     }
 
     broadcastRoom({
       type: "PEER_LEFT",
-      senderId: sessionId,
+      senderId: publicId,
       timestamp: Date.now(),
       payload: {
-        participantId: sessionId,
+        participantId: publicId,
         participants: remaining,
+        hostId: room.hostId,
       },
     });
+    broadcastVotes();
   });
-});
+}
+
+wss.on("connection", handleConnection);
+module.exports = { handleHttpRequest, handleConnection };
 
 // 6. Launch Servers
+if (require.main === module) {
 httpServer.listen(HTTP_PORT, "0.0.0.0", () => {
   log(`⚡ NukeChat HTTP & WebSocket Gateway listening on http://0.0.0.0:${HTTP_PORT}`);
 });
@@ -532,3 +593,4 @@ console.log("------------------------------------------------------------");
 console.log(`👉 ATTENDEES ON WI-FI: Open http://${primaryNet.ip}:${HTTP_PORT} on their phones`);
 console.log("   Then enter the 6-digit Room Code to stream with 0 KB internet!");
 console.log("============================================================\n");
+}

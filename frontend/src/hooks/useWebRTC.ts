@@ -1,8 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { SignalPayload, FileOfferPayload } from "../../../shared/types";
+import { FileOfferPayload } from "../../../shared/types";
 import { storeFileMetadata, storeChunk, getFileChunks, deleteSenderFiles } from "../utils/db";
 import { DEFAULT_ICE_SERVERS } from "../utils/ice";
 import { safeRandomUUID } from "../utils/uuid";
+import { bufToHex } from "../utils/crypto";
+
+async function fileChecksum(blob: Blob) {
+  return bufToHex(await crypto.subtle.digest("SHA-256", await blob.arrayBuffer()));
+}
 
 export interface OfferedFile {
   fileId: string;
@@ -30,7 +35,7 @@ interface UseWebRTCProps {
   sendMessage: (type: string, payload: any) => void;
   onTextReceived: (msg: P2PTextMessage) => void;
   onFileOffered: (file: OfferedFile) => void;
-  onFileReceived: (file: { fileId: string; name: string; size: number; mimeType: string; blobUrl: string; senderName: string }) => void;
+  onFileReceived: (file: OfferedFile & { blobUrl: string; checksumVerified: boolean }) => void;
   onPeerDisconnected?: (peerId: string) => void;
   iceServers?: RTCIceServer[];
 }
@@ -50,7 +55,87 @@ interface HostedFileItem {
   size: number;
   mimeType: string;
   totalChunks: number;
+  hash: string;
   timestamp: number;
+}
+
+const CHUNK_SIZE = 32768;
+export const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024;
+
+// A 100 MiB transfer has 3,200 chunks. Rendering every chunk also scrolls the
+// conversation, so only update when the visible percentage changes.
+function progressChanged(done: number, total: number) {
+  return done === 1 || done === total ||
+    Math.round(done * 100 / total) !== Math.round((done - 1) * 100 / total);
+}
+
+function waitForDrain(channel: RTCDataChannel, resume: () => void) {
+  // A channel can close instead of draining. Let the caller's ready-state
+  // guard stop the transfer and release any outstanding progress indicator.
+  const wake = () => {
+    channel.removeEventListener("bufferedamountlow", wake);
+    channel.removeEventListener("close", wake);
+    resume();
+  };
+  channel.addEventListener("bufferedamountlow", wake, { once: true });
+  channel.addEventListener("close", wake, { once: true });
+}
+
+// A history or catalog can outgrow the SCTP message limit even though each
+// original item fit. Keep the existing array envelope and preserve its order.
+function* replayFrames(type: "CHAT_HISTORY" | "FILE_CATALOG", items: object[], limit: number) {
+  const encoder = new TextEncoder();
+  const prefix = `{"type":"${type}","payload":[`;
+  const overhead = prefix.length + 2;
+  let batch: string[] = [];
+  let size = overhead;
+  for (const item of items) {
+    const encoded = JSON.stringify(item);
+    const bytes = encoder.encode(encoded).byteLength;
+    if (bytes + overhead > limit) {
+      console.warn("[P2P] Skipped a replay item larger than the channel limit.");
+      continue;
+    }
+    if (size + bytes + (batch.length ? 1 : 0) > limit) {
+      yield prefix + batch.join(",") + "]}";
+      batch = [];
+      size = overhead;
+    }
+    size += bytes + (batch.length ? 1 : 0);
+    batch.push(encoded);
+  }
+  if (batch.length) yield prefix + batch.join(",") + "]}";
+}
+
+function sendBatches(dc: RTCDataChannel, type: "CHAT_HISTORY" | "FILE_CATALOG", items: object[], limit: number) {
+  // Snapshot the references once. Live messages arriving during a pause are
+  // sent separately and must not become part of this replay.
+  const frames = replayFrames(type, items.slice(), limit);
+  dc.bufferedAmountLowThreshold = 128 * 1024;
+  const pump = () => {
+    try {
+      while (dc.readyState === "open") {
+        if (dc.bufferedAmount > 256 * 1024) {
+          waitForDrain(dc, pump);
+          return;
+        }
+        const frame = frames.next();
+        if (frame.done) return;
+        dc.send(frame.value);
+      }
+    } catch (error) {
+      console.error("[P2P] Replay interrupted:", error);
+    }
+  };
+  pump();
+}
+
+interface ReceivingFile extends FileOfferPayload {
+  senderName: string;
+  senderId: string;
+  pending: Set<number>;
+  received: Set<number>;
+  requested: boolean;
 }
 
 export const useWebRTC = ({
@@ -66,6 +151,7 @@ export const useWebRTC = ({
 }: UseWebRTCProps) => {
   const [activePeers, setActivePeers] = useState<Record<string, { identity: string; avatar: string; state: string }>>({});
   const [fileProgress, setFileProgress] = useState<Record<string, { name: string; progress: number; total: number; isSending: boolean }>>({});
+  const [fileError, setFileError] = useState("");
 
   // BUG-004: use selfPublicId as local peer identity when available; fall back to sessionId
   const selfPublicIdRef = useRef<string | null>(selfPublicId || null);
@@ -91,7 +177,8 @@ export const useWebRTC = ({
   const chatHistoryRef = useRef<P2PTextMessage[]>([]);
 
   // Metadata of files being received from other peers
-  const receivingFilesRef = useRef<Record<string, FileOfferPayload & { senderName: string; senderId: string; receivedChunks: number }>>({});
+  const receivingFilesRef = useRef<Record<string, ReceivingFile>>(Object.create(null));
+  const downloaded = useRef(new Map<string, string>());
 
   // Sync callbacks to refs to prevent stale closure scope bugs
   const onTextReceivedRef = useRef(onTextReceived);
@@ -111,25 +198,39 @@ export const useWebRTC = ({
     const list: Record<string, { identity: string; avatar: string; state: string }> = {};
     Object.keys(peersRef.current).forEach((id) => {
       const item = peersRef.current[id];
-      const isConnected =
-        (item.dc && item.dc.readyState === "open") ||
-        item.connectionState === "connected" ||
-        item.connectionState === "completed" ||
-        (item.pc && (item.pc.connectionState === "connected" || item.pc.iceConnectionState === "connected" || item.pc.iceConnectionState === "completed"));
-
       list[id] = {
         identity: item.identity,
         avatar: item.avatar,
-        state: isConnected ? "connected" : item.connectionState,
+        state: item.dc?.readyState === "open" ? "connected" : item.dc?.readyState || "new",
       };
     });
     setActivePeers(list);
+  };
+
+  const clearProgress = (fileId: string) => {
+    setFileProgress(prev => {
+      if (!prev[fileId]) return prev;
+      const next = { ...prev };
+      delete next[fileId];
+      return next;
+    });
+  };
+
+  const interruptDownloads = (peerId: string) => {
+    for (const file of Object.values(receivingFilesRef.current)) {
+      if (file.senderId !== peerId || !file.requested) continue;
+      // Replace the record to invalidate any pending writes from this connection.
+      receivingFilesRef.current[file.fileId] = { ...file, pending: new Set(), received: new Set(), requested: false };
+      clearProgress(file.fileId);
+    }
   };
 
   // 1. Reset peer socket connection without touching messages or files
   const resetPeerConnection = (peerId: string) => {
     const item = peersRef.current[peerId];
     if (item) {
+      interruptDownloads(peerId);
+      delete peerCandidatesQueueRef.current[peerId];
       if (item.dc) {
         try { item.dc.close(); } catch (e) {}
         item.dc = null;
@@ -147,6 +248,13 @@ export const useWebRTC = ({
   const handlePeerLeft = (peerId: string) => {
     resetPeerConnection(peerId);
     delete peersRef.current[peerId];
+    delete reconnectThrottleRef.current[peerId];
+    for (const file of Object.values(receivingFilesRef.current)) {
+      if (file.senderId === peerId) delete receivingFilesRef.current[file.fileId];
+    }
+    for (const [fileId, owner] of downloaded.current) {
+      if (owner === peerId) downloaded.current.delete(fileId);
+    }
 
     // Delete files owned by this sender from IndexedDB
     deleteSenderFiles(peerId).catch(() => {});
@@ -180,7 +288,7 @@ export const useWebRTC = ({
     };
 
     pc.onconnectionstatechange = () => {
-      if (peersRef.current[remoteId]) {
+      if (peersRef.current[remoteId]?.pc === pc) {
         console.log(`[P2P] Peer ${remoteId} connectionState changed to:`, pc.connectionState);
         if (pc.connectionState === "connected") {
           peersRef.current[remoteId].connectionState = "connected";
@@ -190,7 +298,7 @@ export const useWebRTC = ({
     };
 
     pc.onicecandidate = (event) => {
-      if (event.candidate) {
+      if (event.candidate && peersRef.current[remoteId]?.pc === pc) {
         sendMessage("SIGNAL", {
           targetId: remoteId,
           signal: {
@@ -202,7 +310,7 @@ export const useWebRTC = ({
     };
 
     pc.oniceconnectionstatechange = () => {
-      if (peersRef.current[remoteId]) {
+      if (peersRef.current[remoteId]?.pc === pc) {
         const ice = pc.iceConnectionState;
         if (ice === "connected" || ice === "completed") {
           peersRef.current[remoteId].connectionState = "connected";
@@ -217,7 +325,7 @@ export const useWebRTC = ({
           const isInitiator = myPeerId() > remoteId;
           if (isInitiator) {
             setTimeout(() => {
-              if (peersRef.current[remoteId] && peersRef.current[remoteId].dc?.readyState !== "open") {
+              if (peersRef.current[remoteId]?.pc === pc && peersRef.current[remoteId].dc?.readyState !== "open") {
                 reconnectPeer(remoteId);
               }
             }, 1500);
@@ -239,6 +347,7 @@ export const useWebRTC = ({
     } else {
       // Listen for incoming DataChannel
       pc.ondatachannel = (event) => {
+        if (peersRef.current[remoteId]?.pc !== pc) return;
         peersRef.current[remoteId].dc = event.channel;
         setupDataChannel(remoteId, event.channel);
       };
@@ -247,12 +356,44 @@ export const useWebRTC = ({
     return pc;
   };
 
+  const receiveFileOffer = async (offer: FileOfferPayload & { timestamp?: number }, senderId: string) => {
+    if (!offer || !peersRef.current[senderId] || typeof offer.fileId !== "string" || !offer.fileId ||
+        typeof offer.name !== "string" || typeof offer.mimeType !== "string" ||
+        !Number.isSafeInteger(offer.size) || offer.size < 0 || offer.size > MAX_FILE_SIZE_BYTES ||
+        offer.totalChunks !== Math.ceil(offer.size / CHUNK_SIZE) ||
+        (offer.hash !== undefined && offer.hash !== "" &&
+          (typeof offer.hash !== "string" || !/^[a-f0-9]{64}$/i.test(offer.hash))) ||
+        receivingFilesRef.current[offer.fileId] || downloaded.current.has(offer.fileId)) return;
+
+    const senderName = peersRef.current[senderId].identity || "Unknown Peer";
+    const file: ReceivingFile = {
+      ...offer, senderName, senderId, pending: new Set(), received: new Set(), requested: false,
+    };
+    receivingFilesRef.current[offer.fileId] = file;
+    try {
+      await storeFileMetadata({
+        fileId: offer.fileId, name: offer.name, size: offer.size, mimeType: offer.mimeType,
+        totalChunks: offer.totalChunks, hash: offer.hash || "", senderId,
+      });
+      if (receivingFilesRef.current[offer.fileId] !== file) return;
+      onFileOfferedRef.current({
+        fileId: offer.fileId, name: offer.name, size: offer.size, mimeType: offer.mimeType,
+        senderId, senderName, timestamp: offer.timestamp || Date.now(),
+      });
+    } catch (error) {
+      if (receivingFilesRef.current[offer.fileId] !== file) return;
+      delete receivingFilesRef.current[offer.fileId];
+      setFileError("Could not store the file offer. Check browser storage and ask the sender to share it again.");
+      console.error("[P2P] Failed to store file offer:", error);
+    }
+  };
+
   const setupDataChannel = (remoteId: string, dc: RTCDataChannel) => {
     dc.binaryType = "arraybuffer";
     let hasOpened = false;
 
     const handleChannelOpen = () => {
-      if (hasOpened) return;
+      if (hasOpened || peersRef.current[remoteId]?.dc !== dc) return;
       hasOpened = true;
 
       console.log(`[P2P] Data Channel with ${remoteId} opened! readyState:`, dc.readyState);
@@ -261,19 +402,10 @@ export const useWebRTC = ({
       }
       updatePeersState();
 
-      // 1. If we have any existing chat messages in memory, send the history to the newly connected peer!
+      const frameLimit = Math.min(65536, peersRef.current[remoteId].pc.sctp?.maxMessageSize || 65536);
+      // Send existing messages to the newly connected peer.
       if (chatHistoryRef.current.length > 0) {
-        try {
-          dc.send(
-            JSON.stringify({
-              type: "CHAT_HISTORY",
-              payload: chatHistoryRef.current,
-            })
-          );
-          console.log(`[P2P] Sent chat history (${chatHistoryRef.current.length} msgs) to newly connected peer ${remoteId}`);
-        } catch (e) {
-          console.error(`[P2P] Failed to send chat history to ${remoteId}:`, e);
-        }
+        sendBatches(dc, "CHAT_HISTORY", chatHistoryRef.current, frameLimit);
       }
 
       // 2. If this client is hosting any files, send the file catalog to the newly connected peer!
@@ -285,21 +417,12 @@ export const useWebRTC = ({
           size: h.size,
           mimeType: h.mimeType,
           totalChunks: h.totalChunks,
+          hash: h.hash,
           senderId: myPeerId(),
           timestamp: h.timestamp,
         }));
 
-        try {
-          dc.send(
-            JSON.stringify({
-              type: "FILE_CATALOG",
-              payload: catalog,
-            })
-          );
-          console.log(`[P2P] Sent file catalog (${catalog.length} files) to newly connected peer ${remoteId}`);
-        } catch (err) {
-          console.error(`[P2P] Failed to send file catalog to ${remoteId}:`, err);
-        }
+        sendBatches(dc, "FILE_CATALOG", catalog, frameLimit);
       }
     };
 
@@ -311,6 +434,8 @@ export const useWebRTC = ({
     };
 
     dc.onclose = () => {
+      if (peersRef.current[remoteId]?.dc !== dc) return;
+      interruptDownloads(remoteId);
       console.log(`[P2P] Data Channel with ${remoteId} closed.`);
       updatePeersState();
     };
@@ -321,6 +446,7 @@ export const useWebRTC = ({
     }
 
     dc.onmessage = async (event) => {
+      if (peersRef.current[remoteId]?.dc !== dc) return;
       if (typeof event.data === "string") {
         try {
           const envelope = JSON.parse(event.data);
@@ -332,7 +458,7 @@ export const useWebRTC = ({
           if (envelope.type === "TEXT") {
             const msg: P2PTextMessage = {
               messageId: envelope.messageId,
-              senderId: envelope.senderId || remoteId,
+              senderId: remoteId,
               senderName: envelope.senderName || peersRef.current[remoteId]?.identity || "Unknown Peer",
               avatar: envelope.avatar || peersRef.current[remoteId]?.avatar || "",
               text: envelope.text,
@@ -345,6 +471,7 @@ export const useWebRTC = ({
           } else if (envelope.type === "CHAT_HISTORY") {
             const history = (envelope.payload || []) as P2PTextMessage[];
             history.forEach((msg) => {
+              if (msg.senderId !== myPeerId() && !peersRef.current[msg.senderId]) return;
               if (!chatHistoryRef.current.some((m) => m.messageId === msg.messageId)) {
                 chatHistoryRef.current.push(msg);
               }
@@ -358,62 +485,11 @@ export const useWebRTC = ({
               });
             });
           } else if (envelope.type === "FILE_OFFER") {
-            const offer = envelope.payload as FileOfferPayload & { timestamp?: number };
-            receivingFilesRef.current[offer.fileId] = {
-              ...offer,
-              senderName: peersRef.current[remoteId]?.identity || "Unknown Peer",
-              senderId: remoteId,
-              receivedChunks: 0,
-            };
-
-            await storeFileMetadata({
-              fileId: offer.fileId,
-              name: offer.name,
-              size: offer.size,
-              mimeType: offer.mimeType,
-              totalChunks: offer.totalChunks,
-              hash: offer.hash || "",
-              senderId: remoteId,
-            });
-
-            onFileOfferedRef.current({
-              fileId: offer.fileId,
-              name: offer.name,
-              size: offer.size,
-              mimeType: offer.mimeType,
-              senderId: remoteId,
-              senderName: peersRef.current[remoteId]?.identity || "Unknown Peer",
-              timestamp: offer.timestamp || Date.now(),
-            });
+            await receiveFileOffer(envelope.payload, remoteId);
           } else if (envelope.type === "FILE_CATALOG") {
-            const catalog = (envelope.payload || []) as Array<FileOfferPayload & { timestamp?: number }>;
-            for (const offer of catalog) {
-              receivingFilesRef.current[offer.fileId] = {
-                ...offer,
-                senderName: peersRef.current[remoteId]?.identity || "Unknown Peer",
-                senderId: remoteId,
-                receivedChunks: 0,
-              };
-
-              await storeFileMetadata({
-                fileId: offer.fileId,
-                name: offer.name,
-                size: offer.size,
-                mimeType: offer.mimeType,
-                totalChunks: offer.totalChunks,
-                hash: offer.hash || "",
-                senderId: remoteId,
-              });
-
-              onFileOfferedRef.current({
-                fileId: offer.fileId,
-                name: offer.name,
-                size: offer.size,
-                mimeType: offer.mimeType,
-                senderId: remoteId,
-                senderName: peersRef.current[remoteId]?.identity || "Unknown Peer",
-                timestamp: offer.timestamp || Date.now(),
-              });
+            for (const offer of envelope.payload || []) {
+              if (peersRef.current[remoteId]?.dc !== dc) break;
+              await receiveFileOffer(offer, remoteId);
             }
           } else if (envelope.type === "FILE_REQUEST" || envelope.type === "FILE_ACCEPT") {
             const { fileId } = envelope.payload;
@@ -432,6 +508,8 @@ export const useWebRTC = ({
   // WebRTC Signaling routing (SDP offer/answer and ICE candidates with queueing)
   const handleSignal = async (senderId: string, signal: any) => {
     let item = peersRef.current[senderId];
+    // RoomDO orders a roster update before signaling. Ignore late frames after departure.
+    if (!item || senderId === myPeerId()) return;
 
     if (!item || !item.pc || item.pc.connectionState === "closed") {
       const identity = item?.identity || "Connecting Peer";
@@ -450,7 +528,7 @@ export const useWebRTC = ({
 
     // High-Availability Fallback: If WebRTC DataChannel is negotiating or blocked, receive message via signaling relay
     if (type === "p2p-relay-text") {
-      const incomingMsg = data as P2PTextMessage;
+      const incomingMsg: P2PTextMessage = { ...data, senderId };
       if (!incomingMsg || !incomingMsg.messageId) return;
       // Deduplicate: ignore if already received over DataChannel
       if (chatHistoryRef.current.some((m) => m.messageId === incomingMsg.messageId)) return;
@@ -462,39 +540,7 @@ export const useWebRTC = ({
     }
 
     if (type === "p2p-relay-file-offer") {
-      const offer = data as FileOfferPayload & { timestamp?: number };
-      if (!offer || !offer.fileId) return;
-      if (receivingFilesRef.current[offer.fileId]) return;
-      const sender = peersRef.current[senderId];
-      const senderName = sender?.identity || "Unknown Peer";
-      receivingFilesRef.current[offer.fileId] = {
-        ...offer,
-        senderName,
-        senderId,
-        receivedChunks: 0,
-      };
-
-      await storeFileMetadata({
-        fileId: offer.fileId,
-        name: offer.name,
-        size: offer.size,
-        mimeType: offer.mimeType,
-        totalChunks: offer.totalChunks,
-        hash: offer.hash || "",
-        senderId,
-      });
-
-      if (onFileOfferedRef.current) {
-        onFileOfferedRef.current({
-          fileId: offer.fileId,
-          name: offer.name,
-          size: offer.size,
-          mimeType: offer.mimeType,
-          senderId,
-          senderName,
-          timestamp: offer.timestamp || Date.now(),
-        });
-      }
+      await receiveFileOffer(data, senderId);
       return;
     }
 
@@ -608,49 +654,56 @@ export const useWebRTC = ({
     const chunkData = buffer.slice(1 + idLen + 4);
 
     const fileMeta = receivingFilesRef.current[fileId];
-    if (!fileMeta) return;
+    if (!fileMeta?.requested || fileMeta.senderId !== senderId ||
+        chunkIndex >= fileMeta.totalChunks || fileMeta.received.has(chunkIndex) ||
+        fileMeta.pending.has(chunkIndex) ||
+        chunkData.byteLength !== Math.min(CHUNK_SIZE, fileMeta.size - chunkIndex * CHUNK_SIZE)) return;
 
-    await storeChunk(fileId, chunkIndex, chunkData);
-    fileMeta.receivedChunks += 1;
+    // Reserve the index before storage, but count it only when the write commits.
+    fileMeta.pending.add(chunkIndex);
+    try {
+      await storeChunk(fileId, chunkIndex, chunkData);
+      if (receivingFilesRef.current[fileId] !== fileMeta) return;
+      fileMeta.pending.delete(chunkIndex);
+      fileMeta.received.add(chunkIndex);
+      const progress = fileMeta.received.size;
+      if (progressChanged(progress, fileMeta.totalChunks)) {
+        setFileProgress(prev => ({
+          ...prev, [fileId]: { name: fileMeta.name, progress, total: fileMeta.totalChunks, isSending: false },
+        }));
+      }
 
-    // Update Progress
-    setFileProgress((prev) => ({
-      ...prev,
-      [fileId]: {
-        name: fileMeta.name,
-        progress: fileMeta.receivedChunks,
-        total: fileMeta.totalChunks,
-        isSending: false,
-      },
-    }));
-
-    if (fileMeta.receivedChunks >= fileMeta.totalChunks) {
-      // Reassemble and create URL
-      const allChunks = await getFileChunks(fileId, fileMeta.totalChunks);
-      const blob = new Blob(allChunks, { type: fileMeta.mimeType });
-      const blobUrl = URL.createObjectURL(blob);
-
-      onFileReceivedRef.current({
-        fileId,
-        name: fileMeta.name,
-        size: fileMeta.size,
-        mimeType: fileMeta.mimeType,
-        blobUrl,
-        senderName: fileMeta.senderName,
-      });
-
-      // Clear receiving state
-      delete receivingFilesRef.current[fileId];
-
-      // Clean progress bar
-      setTimeout(() => {
-        setFileProgress((prev) => {
-          const next = { ...prev };
-          delete next[fileId];
-          return next;
-        });
-      }, 2000);
+      if (progress === fileMeta.totalChunks) {
+        const parts = await getFileChunks(fileId, fileMeta.totalChunks);
+        if (receivingFilesRef.current[fileId] !== fileMeta) return;
+        const blob = new Blob(parts, { type: fileMeta.mimeType });
+        await completeDownload(fileMeta, blob);
+      }
+    } catch (error) {
+      failDownload(fileMeta, error);
     }
+  };
+
+  const failDownload = (meta: ReceivingFile, error: unknown) => {
+    if (receivingFilesRef.current[meta.fileId] !== meta) return;
+    receivingFilesRef.current[meta.fileId] = { ...meta, pending: new Set(), received: new Set(), requested: false };
+    clearProgress(meta.fileId);
+    setFileError("Could not save or verify " + meta.name + ". Retry the download.");
+    console.error("[P2P] Download interrupted:", error);
+  };
+
+  const completeDownload = async (meta: ReceivingFile, blob: Blob) => {
+    const { fileId, name, size, mimeType, senderId, senderName } = meta;
+    if (blob.size !== size) throw new Error("Incomplete file");
+    if (meta.hash && await fileChecksum(blob) !== meta.hash.toLowerCase()) throw new Error("File checksum mismatch");
+    if (receivingFilesRef.current[fileId] !== meta) return;
+    onFileReceivedRef.current({
+      fileId, name, size, mimeType, senderId, senderName, blobUrl: URL.createObjectURL(blob),
+      timestamp: Date.now(), checksumVerified: !!meta.hash,
+    });
+    downloaded.current.set(fileId, senderId);
+    delete receivingFilesRef.current[fileId];
+    clearProgress(fileId);
   };
 
   // Chunking and transmission loop (32KB chunks) with backpressure support and length-prefixed headers
@@ -661,22 +714,32 @@ export const useWebRTC = ({
       return;
     }
 
-    const CHUNK_SIZE = 32768; // 32KB
     const file = hosted.file;
     const totalChunks = hosted.totalChunks;
+    const channel = peersRef.current[targetPeerId]?.dc;
+    if (!channel || channel.readyState !== "open" || totalChunks === 0) return;
+    channel.bufferedAmountLowThreshold = 128 * 1024;
     let currentChunk = 0;
     const reader = new FileReader();
+    reader.onerror = () => clearProgress(fileId);
+    const fileIdBytes = new TextEncoder().encode(fileId);
+    const header = new Uint8Array(1 + fileIdBytes.length + 4);
+    header[0] = fileIdBytes.length;
+    header.set(fileIdBytes, 1);
+    const view = new DataView(header.buffer);
 
     const sendNextChunk = () => {
       const item = peersRef.current[targetPeerId];
-      if (!item || !item.dc || item.dc.readyState !== "open") {
+      if (item?.dc !== channel || channel.readyState !== "open") {
         console.warn(`[P2P] Transfer aborted - peer ${targetPeerId} disconnected.`);
+        clearProgress(fileId);
         return;
       }
 
-      // Backpressure check: if bufferedAmount is high, pause briefly
+      // Follow the channel's drain event. Timers in inactive tabs can be
+      // throttled for seconds at a time, even on a fast local connection.
       if (item.dc.bufferedAmount > 256 * 1024) {
-        setTimeout(sendNextChunk, 20);
+        waitForDrain(channel, sendNextChunk);
         return;
       }
 
@@ -685,19 +748,13 @@ export const useWebRTC = ({
       const slice = file.slice(start, end);
 
       reader.onload = (e) => {
-        if (!item.dc || item.dc.readyState !== "open") return;
+        if (item.dc !== channel || channel.readyState !== "open") {
+          clearProgress(fileId);
+          return;
+        }
 
         const rawData = e.target?.result as ArrayBuffer;
 
-        // Construct packet with length-prefixed header
-        const enc = new TextEncoder();
-        const fileIdBytes = enc.encode(fileId);
-        const headerLen = 1 + fileIdBytes.length + 4;
-        const header = new Uint8Array(headerLen);
-
-        header[0] = fileIdBytes.length;
-        header.set(fileIdBytes, 1);
-        const view = new DataView(header.buffer);
         view.setUint32(1 + fileIdBytes.length, currentChunk, true);
 
         const packet = new Uint8Array(header.length + rawData.byteLength);
@@ -708,29 +765,22 @@ export const useWebRTC = ({
           item.dc.send(packet.buffer);
           currentChunk += 1;
 
-          setFileProgress((prev) => ({
-            ...prev,
-            [fileId]: {
-              name: file.name,
-              progress: currentChunk,
-              total: totalChunks,
-              isSending: true,
-            },
-          }));
+          if (progressChanged(currentChunk, totalChunks)) {
+            const progress = currentChunk;
+            setFileProgress(prev => ({
+              ...prev, [fileId]: { name: file.name, progress, total: totalChunks, isSending: true },
+            }));
+          }
 
           if (currentChunk < totalChunks) {
-            setTimeout(sendNextChunk, 2);
+            // FileReader completes asynchronously and already yields between chunks.
+            sendNextChunk();
           } else {
             console.log(`[P2P] Finished sending file ${file.name} to ${targetPeerId}`);
-            setTimeout(() => {
-              setFileProgress((prev) => {
-                const next = { ...prev };
-                delete next[fileId];
-                return next;
-              });
-            }, 2000);
+            clearProgress(fileId);
           }
         } catch (err) {
+          clearProgress(fileId);
           console.error(`[P2P] Channel error sending chunk ${currentChunk}:`, err);
         }
       };
@@ -788,9 +838,19 @@ export const useWebRTC = ({
   };
 
   // Public: Send P2P File (Hosts file in memory for duration of room and broadcasts offer)
-  const sendP2PFile = (file: File) => {
+  const sendP2PFile = async (file: File) => {
+    if (file.size > MAX_FILE_SIZE_BYTES) return;
+    const hosted = myHostedFilesRef.current;
+    setFileError("");
+    let hash: string;
+    try {
+      hash = await fileChecksum(file);
+    } catch {
+      if (hosted === myHostedFilesRef.current) setFileError("Could not read or checksum this file. Use HTTPS or localhost and try again.");
+      return;
+    }
+    if (hosted !== myHostedFilesRef.current) return;
     const fileId = safeRandomUUID();
-    const CHUNK_SIZE = 32768;
     const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
     const now = Date.now();
 
@@ -802,6 +862,7 @@ export const useWebRTC = ({
       size: file.size,
       mimeType: file.type,
       totalChunks,
+      hash,
       timestamp: now,
     };
 
@@ -811,7 +872,7 @@ export const useWebRTC = ({
       size: file.size,
       mimeType: file.type,
       totalChunks,
-      hash: "SHA-256-hash",
+      hash,
       timestamp: now,
     };
 
@@ -857,30 +918,24 @@ export const useWebRTC = ({
       return false;
     }
 
-    if (receivingFilesRef.current[fileId]) {
-      receivingFilesRef.current[fileId].receivedChunks = 0;
-    }
-
     const meta = receivingFilesRef.current[fileId];
-    if (meta) {
-      setFileProgress((prev) => ({
-        ...prev,
-        [fileId]: {
-          name: meta.name,
-          progress: 0,
-          total: meta.totalChunks,
-          isSending: false,
-        },
-      }));
+    if (!meta || meta.senderId !== senderId || meta.requested) return false;
+    setFileError("");
+    if (meta.size === 0) {
+      meta.requested = true;
+      void completeDownload(meta, new Blob([], { type: meta.mimeType })).catch(error => failDownload(meta, error));
+      return true;
     }
-
-    item.dc.send(
-      JSON.stringify({
-        type: "FILE_REQUEST",
-        payload: { fileId },
-      })
-    );
-    return true;
+    try {
+      item.dc.send(JSON.stringify({ type: "FILE_REQUEST", payload: { fileId } }));
+      meta.requested = true;
+      setFileProgress(prev => ({
+        ...prev, [fileId]: { name: meta.name, progress: 0, total: meta.totalChunks, isSending: false },
+      }));
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const initiatePeerConnection = (peerId: string, identity?: string, avatar?: string) => {
@@ -909,11 +964,12 @@ export const useWebRTC = ({
       const pc = createPeerConnection(peerId, finalIdentity, finalAvatar, true);
       pc.createOffer()
         .then((offer) => {
-          if (pc.signalingState !== "stable") {
+          if (peersRef.current[peerId]?.pc !== pc || pc.signalingState !== "stable") {
             console.warn(`[P2P] Skipping offer setLocalDescription; state is ${pc.signalingState}`);
             return;
           }
           return pc.setLocalDescription(offer).then(() => {
+            if (peersRef.current[peerId]?.pc !== pc) return;
             sendMessage("SIGNAL", {
               targetId: peerId,
               signal: {
@@ -941,17 +997,19 @@ export const useWebRTC = ({
 
     console.log(`[P2P] Reconnecting peer ${peerId}...`);
     const existing = peersRef.current[peerId];
-    const isInitiator = sessionId > peerId;
+    const isInitiator = myPeerId() > peerId;
 
     if (isInitiator) {
       // 1. If existing RTCPeerConnection is intact, attempt non-destructive native iceRestart first
-      if (existing && existing.pc && existing.pc.signalingState === "stable") {
+      if (existing?.pc?.signalingState === "stable" && existing.dc?.readyState !== "closed") {
         console.log(`[P2P] Initiating native iceRestart offer for ${peerId}...`);
-        existing.pc
+        const pc = existing.pc;
+        pc
           .createOffer({ iceRestart: true })
           .then((offer) => {
-            if (existing.pc.signalingState !== "stable") return;
-            return existing.pc.setLocalDescription(offer).then(() => {
+            if (peersRef.current[peerId]?.pc !== pc || pc.signalingState !== "stable") return;
+            return pc.setLocalDescription(offer).then(() => {
+              if (peersRef.current[peerId]?.pc !== pc) return;
               sendMessage("SIGNAL", {
                 targetId: peerId,
                 signal: {
@@ -962,6 +1020,7 @@ export const useWebRTC = ({
             });
           })
           .catch((err) => {
+            if (peersRef.current[peerId]?.pc !== pc) return;
             console.warn(`[P2P] Native iceRestart failed for ${peerId}, falling back to hard reset:`, err);
             resetPeerConnection(peerId);
             initiatePeerConnection(peerId, existing?.identity, existing?.avatar);
@@ -985,7 +1044,7 @@ export const useWebRTC = ({
     console.log("[P2P] Reconnecting all inactive peers...");
     Object.keys(peersRef.current).forEach((peerId) => {
       const item = peersRef.current[peerId];
-      const isConnected = (item.dc && item.dc.readyState === "open") || item.connectionState === "connected" || item.connectionState === "completed";
+      const isConnected = item.dc?.readyState === "open";
       if (!isConnected) {
         reconnectPeer(peerId);
       }
@@ -993,27 +1052,33 @@ export const useWebRTC = ({
   };
 
   // Public: Coordinate join checklist updates
-  const handleRoomJoined = (joiningId: string, identity: string, avatar: string, list: any[]) => {
-    // 1. Prune ghost peers that are no longer in the server's active participant list
+  const handleRoomJoined = (
+    joiningId: string, identity: string, avatar: string, list: any[],
+    assignedId?: string, reconnectingIds: string[] = []
+  ) => {
+    // The private join confirmation can run before React commits the new ID.
+    if (assignedId) selfPublicIdRef.current = assignedId;
+    const self = myPeerId();
+    // A snapshot can exclude peers still within the server's reconnect grace.
+    // Keep their history and files until a definitive departure.
     const activeIds = new Set((list || []).map((p) => p.id));
     Object.keys(peersRef.current).forEach((peerId) => {
-      if (!activeIds.has(peerId)) {
-        console.log(`[P2P] Pruning ghost peer ${peerId} (not in room participant list)`);
+      if (!activeIds.has(peerId) && !reconnectingIds.includes(peerId)) {
+        handlePeerLeft(peerId);
+      } else if (peerId === joiningId || joiningId === self || !activeIds.has(peerId)) {
+        // Both ends reset when one rejoins, even when this side initiated the offer.
         resetPeerConnection(peerId);
-        delete peersRef.current[peerId];
       }
     });
 
-    // 2. If a specific peer just joined/rejoined (joiningId !== sessionId),
-    // their old connection from previous session/page load is obsolete. Reset it cleanly!
-    if (joiningId !== sessionId && peersRef.current[joiningId]) {
-      console.log(`[P2P] Peer ${joiningId} rejoined the room. Resetting prior connection.`);
-      resetPeerConnection(joiningId);
-    }
-
     // 3. Register any new peers
     list.forEach((item) => {
-      if (item.id !== sessionId && !peersRef.current[item.id]) {
+      if (item.id === self) return;
+      const existing = peersRef.current[item.id];
+      if (existing) {
+        existing.identity = item.identity;
+        existing.avatar = item.avatar;
+      } else {
         peersRef.current[item.id] = {
           pc: null as any,
           dc: null,
@@ -1024,12 +1089,10 @@ export const useWebRTC = ({
       }
     });
 
-    // 4. Deterministic Initiator: The peer with lexicographically greater sessionId initiates the offer!
-    // This mathematically guarantees that EXACTLY ONE peer creates the offer,
-    // completely eliminating SDP collisions, glares, and InvalidStateErrors forever!
+    // Both sides compare the same public IDs when electing the initiator.
     list.forEach((p) => {
-      if (p.id !== sessionId) {
-        const isInitiator = sessionId > p.id;
+      if (p.id !== self) {
+        const isInitiator = self > p.id;
         const existing = peersRef.current[p.id];
         const isConnected = existing && (
           (existing.dc && existing.dc.readyState === "open") ||
@@ -1082,12 +1145,16 @@ export const useWebRTC = ({
       Object.keys(peersRef.current).forEach((id) => {
         resetPeerConnection(id);
       });
+      peersRef.current = {};
+      myHostedFilesRef.current = {};
+      receivingFilesRef.current = Object.create(null);
     };
   }, []);
 
   return {
     activePeers,
     fileProgress,
+    fileError,
     sendP2PText,
     sendP2PFile,
     requestP2PFile,

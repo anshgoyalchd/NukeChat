@@ -15,6 +15,7 @@ interface TimedChatProps {
   onLeaveClick: () => void;
   nukeVotesState: { votesCount: number; neededVotes: number };
   isConnected: boolean;
+  connectionError?: string | null;
 }
 
 export const TimedChat: React.FC<TimedChatProps> = ({
@@ -28,6 +29,7 @@ export const TimedChat: React.FC<TimedChatProps> = ({
   onLeaveClick,
   nukeVotesState,
   isConnected,
+  connectionError,
 }) => {
   const [inputText, setInputText] = useState("");
   const [timeLeft, setTimeLeft] = useState("");
@@ -67,15 +69,15 @@ export const TimedChat: React.FC<TimedChatProps> = ({
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputText.trim()) return;
+    if (!isConnected || !inputText.trim()) return;
     onSendMessage(inputText.trim());
     setInputText("");
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      if (!inputText.trim()) return;
+      if (!isConnected || !inputText.trim()) return;
       onSendMessage(inputText.trim());
       setInputText("");
     }
@@ -107,13 +109,13 @@ export const TimedChat: React.FC<TimedChatProps> = ({
               className={`w-2 h-2 rounded-full mr-2 shrink-0 ${
                 isConnected ? "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]" : "bg-brand-coral shadow-[0_0_8px_rgba(244,63,94,0.5)]"
               } animate-pulse`}
-              title={isConnected ? "E2EE Connected" : "Connecting..."}
+              title={isConnected ? "Connected" : "Connecting..."}
             />
             <span className="font-mono font-bold text-xs sm:text-sm tracking-wider text-primaryText select-all">
               {roomCode}
             </span>
             <span className="text-[10px] uppercase font-bold text-secondaryText ml-1.5 hidden md:inline">
-              E2EE
+              AES-GCM
             </span>
 
             {/* Quick Copy Link */}
@@ -153,6 +155,7 @@ export const TimedChat: React.FC<TimedChatProps> = ({
           {/* Nuke Button */}
           <button
             onClick={onNukeClick}
+            disabled={!isConnected}
             className="h-9 px-3 flex items-center gap-1.5 bg-brand-coral hover:bg-brand-coral/95 text-white font-bold text-xs uppercase tracking-wider rounded-xl shadow-sm transition-all active:scale-95"
             title="Nuke room"
           >
@@ -161,6 +164,12 @@ export const TimedChat: React.FC<TimedChatProps> = ({
           </button>
         </div>
       </header>
+
+      {!isConnected && (
+        <p role="status" className="p-2 text-center text-xs text-amber-800 bg-amber-50">
+          {connectionError || "Connecting…"} Your draft will stay here.
+        </p>
+      )}
 
       {/* Nuke Voting Banner */}
       {nukeVotesState.votesCount > 0 && (
@@ -172,7 +181,7 @@ export const TimedChat: React.FC<TimedChatProps> = ({
       {/* Messages area */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         <div className="flex flex-col items-center justify-center py-6 text-center text-xxs text-secondaryText/90 space-y-1 bg-[#EEF2F6]/30 rounded-2xl border border-[#E4E2DD]/40 p-4 max-w-lg mx-auto select-none">
-          <p>⚠️ Do not share sensitive details. The room will vanish forever once the timer hits zero or all users leave.</p>
+          <p>⚠️ Do not share sensitive details. Rooms expire at the deadline or about five minutes after everyone leaves.</p>
           <p className="sm:hidden font-mono font-bold">Expires in: {timeLeft}</p>
         </div>
 
@@ -209,6 +218,7 @@ export const TimedChat: React.FC<TimedChatProps> = ({
                 <div className={`flex items-center gap-1.5 text-[9px] text-secondaryText/70 mt-1 px-1 select-none ${isMe ? "justify-end" : "justify-start"}`}>
                   <span>{new Date(m.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
                   {m.isSending && <span>• sending...</span>}
+                  {m.unconfirmed && <span role="status">• Delivery unconfirmed</span>}
                   {m.text && <MessageCopyButton text={m.text} />}
                 </div>
               </div>
@@ -225,13 +235,14 @@ export const TimedChat: React.FC<TimedChatProps> = ({
           onChange={(e) => setInputText(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder="Type an encrypted message..."
+          maxLength={8000}
           rows={1}
           autoFocus
           className="flex-1 px-4 py-3 bg-[#EEF2F6]/60 border border-[#E4E2DD] focus:border-indigo-500 rounded-2xl text-sm outline-none resize-none max-h-24 font-normal leading-relaxed focus:bg-surface transition-all select-text"
         />
         <button
           type="submit"
-          disabled={!inputText.trim()}
+          disabled={!isConnected || !inputText.trim()}
           className="p-3.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl transition-all shadow-md shadow-indigo-600/10 disabled:opacity-50 shrink-0 active:scale-95"
         >
           <Send className="w-4 h-4" />
@@ -244,7 +255,7 @@ export const TimedChat: React.FC<TimedChatProps> = ({
           <div className="bg-surface border border-[#E4E2DD] p-6 sm:p-8 rounded-3xl max-w-sm w-full text-center shadow-2xl">
             <h3 className="text-xl font-bold text-primaryText mb-2 tracking-tight">Leave Chat?</h3>
             <p className="text-xs text-secondaryText mb-6 leading-relaxed">
-              If you are the last participant, the room database and all messages will be destroyed immediately.
+              If you are the last participant, the room will expire in about five minutes or at its deadline, whichever comes first.
             </p>
             <div className="flex gap-3">
               <button

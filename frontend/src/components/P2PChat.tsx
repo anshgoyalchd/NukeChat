@@ -19,6 +19,8 @@ interface P2PChatProps {
   activePeers: Record<string, { identity: string; avatar: string; state: string }>;
   fileProgress: Record<string, { name: string; progress: number; total: number; isSending: boolean }>;
   isConnected: boolean;
+  connectionError?: string | null;
+  fileError?: string;
 }
 
 export const P2PChat: React.FC<P2PChatProps> = ({
@@ -36,6 +38,8 @@ export const P2PChat: React.FC<P2PChatProps> = ({
   activePeers,
   fileProgress,
   isConnected,
+  connectionError,
+  fileError,
 }) => {
   const [inputText, setInputText] = useState("");
   const [isPanelOpen, setIsPanelOpen] = useState(false);
@@ -51,15 +55,15 @@ export const P2PChat: React.FC<P2PChatProps> = ({
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputText.trim()) return;
+    if (!canSend || !inputText.trim()) return;
     onSendMessage(inputText.trim());
     setInputText("");
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      if (!inputText.trim()) return;
+      if (!canSend || !inputText.trim()) return;
       onSendMessage(inputText.trim());
       setInputText("");
     }
@@ -69,6 +73,7 @@ export const P2PChat: React.FC<P2PChatProps> = ({
     const files = e.target.files;
     if (files && files.length > 0) {
       onSendFile(files[0]);
+      e.target.value = "";
     }
   };
 
@@ -91,6 +96,7 @@ export const P2PChat: React.FC<P2PChatProps> = ({
   const openChannels = Object.values(activePeers).filter(
     (p) => p.state === "connected" || p.state === "completed"
   ).length;
+  const canSend = isConnected || openChannels > 0;
 
   return (
     <div className="flex flex-col h-[100dvh] bg-[#F8F7F4] w-full animate-fadeIn font-sans">
@@ -151,6 +157,7 @@ export const P2PChat: React.FC<P2PChatProps> = ({
           {/* Nuke Button */}
           <button
             onClick={onNukeClick}
+            disabled={!isConnected}
             className="h-9 px-3 flex items-center gap-1.5 bg-brand-coral hover:bg-brand-coral/95 text-white font-bold text-xs uppercase tracking-wider rounded-xl shadow-sm transition-all active:scale-95"
             title="Nuke room"
           >
@@ -159,6 +166,12 @@ export const P2PChat: React.FC<P2PChatProps> = ({
           </button>
         </div>
       </header>
+
+      {!isConnected && (
+        <p role="status" className="p-2 text-center text-xs text-amber-800 bg-amber-50">
+          {connectionError || "Connecting…"} {openChannels > 0 && "Only direct peers can receive messages."}
+        </p>
+      )}
 
       {/* Connection loop warning when no signaling active */}
       {isConnected && openChannels === 0 && (
@@ -197,8 +210,8 @@ export const P2PChat: React.FC<P2PChatProps> = ({
       {/* Messages area */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         <div className="flex flex-col items-center justify-center py-6 text-center text-xxs text-secondaryText/90 space-y-1 bg-[#EEF2F6]/30 rounded-2xl border border-[#E4E2DD]/40 p-4 max-w-lg mx-auto select-none">
-          <p>⚡ Direct P2P Mode. Files and messages are sent directly between peers.</p>
-          <p>⚠️ No server logs or backups exist. If the sender leaves, their files vanish immediately.</p>
+          <p>Files transfer over WebRTC. If a direct channel is unavailable, the server can read and forward text, sender details and file metadata.</p>
+          <p>When a sender leaves, their messages and shared files disappear from this chat.</p>
         </div>
 
         {messages.map((m) => {
@@ -238,7 +251,10 @@ export const P2PChat: React.FC<P2PChatProps> = ({
                       </div>
                       <div className="min-w-0 flex-1">
                         <p className="font-bold text-xs truncate text-primaryText leading-none mb-1">{m.file.name}</p>
-                        <p className="text-[10px] text-secondaryText font-medium">{formatBytes(m.file.size)}</p>
+                        <p className="text-[10px] text-secondaryText font-medium">
+                          {formatBytes(m.file.size)}
+                          {m.file.checksumVerified !== undefined && (m.file.checksumVerified ? " · Checksum matched" : " · No checksum provided")}
+                        </p>
                       </div>
                     </div>
                     
@@ -332,6 +348,7 @@ export const P2PChat: React.FC<P2PChatProps> = ({
         <div ref={messagesEndRef} />
       </div>
 
+      {fileError && <p role="alert" className="text-xs text-red-700 px-4 py-2 break-words">{fileError}</p>}
       {/* Composer Input Area */}
       <form onSubmit={handleSend} className="p-3 bg-surface border-t border-[#E4E2DD] flex gap-2 items-center shrink-0 select-none">
         <input
@@ -344,6 +361,7 @@ export const P2PChat: React.FC<P2PChatProps> = ({
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
+          disabled={!canSend}
           className="p-3.5 bg-[#EEF2F6] hover:bg-[#E2E8F0] text-secondaryText hover:text-primaryText rounded-2xl transition-all active:scale-95 shrink-0 shadow-xxs"
         >
           <Paperclip className="w-4 h-4 stroke-[2.5]" />
@@ -353,14 +371,15 @@ export const P2PChat: React.FC<P2PChatProps> = ({
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Type a direct P2P message..."
+          placeholder="Type a message..."
+          maxLength={8000}
           rows={1}
           autoFocus
           className="flex-1 px-4 py-3 bg-[#EEF2F6]/60 border border-[#E4E2DD] focus:border-indigo-500 rounded-2xl text-sm outline-none resize-none max-h-24 font-normal leading-relaxed focus:bg-surface transition-all select-text"
         />
         <button
           type="submit"
-          disabled={!inputText.trim()}
+          disabled={!canSend || !inputText.trim()}
           className="p-3.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-2xl transition-all shadow-md shadow-indigo-600/10 disabled:opacity-50 shrink-0 active:scale-95"
         >
           <Send className="w-4 h-4" />

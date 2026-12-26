@@ -18,7 +18,11 @@ export function initDb(): Promise<IDBDatabase> {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
 
     request.onerror = () => reject(request.error);
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
 
     request.onupgradeneeded = (event: any) => {
       const db = event.target.result;
@@ -38,118 +42,89 @@ export function initDb(): Promise<IDBDatabase> {
   });
 }
 
-export async function storeFileMetadata(meta: DbFileMetadata): Promise<void> {
+// Resolve only after commit. Closing the connection leaves its transaction active
+// but never blocks a later wipe after a room ends.
+async function transact<T>(
+  stores: string[], mode: IDBTransactionMode, run: (tx: IDBTransaction, result: (value: T) => void) => void
+): Promise<T> {
   const db = await initDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction("files", "readwrite");
-    const store = tx.objectStore("files");
-    const request = store.put(meta);
-
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
+  return new Promise<T>((resolve, reject) => {
+    try {
+      const tx = db.transaction(stores, mode);
+      let result: T;
+      tx.oncomplete = () => resolve(result);
+      tx.onabort = () => reject(tx.error || new Error("File transaction aborted"));
+      try {
+        run(tx, value => { result = value; });
+      } catch (error) {
+        tx.abort();
+        reject(error);
+      }
+    } finally {
+      db.close();
+    }
   });
 }
 
-export async function storeChunk(fileId: string, chunkIndex: number, data: ArrayBuffer): Promise<void> {
-  const db = await initDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction("chunks", "readwrite");
-    const store = tx.objectStore("chunks");
-    const chunkKey = `${fileId}_${chunkIndex}`;
-    
-    const request = store.put({
-      chunkKey,
-      fileId,
-      chunkIndex,
-      data,
-    });
+export function storeFileMetadata(meta: DbFileMetadata): Promise<void> {
+  return transact(["files"], "readwrite", tx => { tx.objectStore("files").put(meta); });
+}
 
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
+export function storeChunk(fileId: string, chunkIndex: number, data: ArrayBuffer): Promise<void> {
+  return transact(["files", "chunks"], "readwrite", tx => {
+    const owner = tx.objectStore("files").getKey(fileId);
+    owner.onsuccess = () => {
+      // A departure can race a queued write. Never recreate orphaned chunks.
+      if (owner.result === undefined) return tx.abort();
+      tx.objectStore("chunks").put({ chunkKey: `${fileId}_${chunkIndex}`, fileId, chunkIndex, data });
+    };
   });
 }
 
-export async function getFileChunks(fileId: string, totalChunks: number): Promise<ArrayBuffer[]> {
-  const db = await initDb();
-  const chunks: ArrayBuffer[] = new Array(totalChunks);
-
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction("chunks", "readonly");
-    const store = tx.objectStore("chunks");
-    const index = store.index("fileId");
-    const request = index.getAll(fileId);
-
+export function getFileChunks(fileId: string, totalChunks: number): Promise<ArrayBuffer[]> {
+  return transact(["chunks"], "readonly", (tx, result) => {
+    const request = tx.objectStore("chunks").index("fileId").getAll(fileId);
     request.onsuccess = () => {
-      const results = request.result || [];
-      for (const item of results) {
-        if (item.chunkIndex < totalChunks) {
-          chunks[item.chunkIndex] = item.data;
-        }
+      const chunks = request.result.sort((a, b) => a.chunkIndex - b.chunkIndex);
+      if (chunks.length !== totalChunks || chunks.some((item, i) => item.chunkIndex !== i)) {
+        return tx.abort();
       }
-      resolve(chunks);
+      result(chunks.map(chunk => chunk.data));
     };
-
-    request.onerror = () => reject(request.error);
   });
 }
 
-export async function deleteFile(fileId: string): Promise<void> {
-  const db = await initDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(["files", "chunks"], "readwrite");
-    
-    // Delete file metadata
-    tx.objectStore("files").delete(fileId);
+function removeFile(tx: IDBTransaction, fileId: string) {
+  tx.objectStore("files").delete(fileId);
+  const store = tx.objectStore("chunks");
+  const request = store.index("fileId").openKeyCursor(fileId);
+  request.onsuccess = () => {
+    const cursor = request.result;
+    if (cursor) {
+      store.delete(cursor.primaryKey);
+      cursor.continue();
+    }
+  };
+}
 
-    // Delete chunks associated with fileId
-    const chunksStore = tx.objectStore("chunks");
-    const index = chunksStore.index("fileId");
-    const request = index.openCursor(fileId);
+export function deleteFile(fileId: string): Promise<void> {
+  return transact(["files", "chunks"], "readwrite", tx => removeFile(tx, fileId));
+}
 
-    request.onsuccess = (event: any) => {
-      const cursor = event.target.result;
-      if (cursor) {
-        chunksStore.delete(cursor.primaryKey);
-        cursor.continue();
-      }
+export function deleteSenderFiles(senderId: string): Promise<void> {
+  return transact(["files", "chunks"], "readwrite", tx => {
+    const request = tx.objectStore("files").index("senderId").getAllKeys(senderId);
+    request.onsuccess = () => {
+      for (const fileId of request.result) removeFile(tx, String(fileId));
     };
-
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
   });
 }
 
-/**
- * Deletes all file metadata and associated chunks belonging to a specific sender.
- * Triggered when a peer departs the P2P chat room.
- */
-export async function deleteSenderFiles(senderId: string): Promise<void> {
-  const db = await initDb();
-  
-  // Find all fileIds owned by the senderId
-  const fileIds: string[] = await new Promise((resolve, reject) => {
-    const tx = db.transaction("files", "readonly");
-    const store = tx.objectStore("files");
-    const index = store.index("senderId");
-    const request = index.getAllKeys(senderId);
-
-    request.onsuccess = () => resolve((request.result as string[]) || []);
-    request.onerror = () => reject(request.error);
-  });
-
-  // Delete each file and its chunks
-  for (const fileId of fileIds) {
-    await deleteFile(fileId);
-  }
-}
-
-/**
- * Wipes out the entire database. Used on room nuke/destruction.
- */
+// A database deletion can wait indefinitely for another tab's idle connection.
+// Clear both stores atomically without requiring a version-change lock.
 export function wipeDatabase(): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(DB_NAME);
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
+  return transact(["files", "chunks"], "readwrite", tx => {
+    tx.objectStore("files").clear();
+    tx.objectStore("chunks").clear();
   });
 }

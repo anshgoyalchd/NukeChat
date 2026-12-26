@@ -77,7 +77,7 @@ self.addEventListener("activate", (event) => {
     caches.keys().then((keys) => {
       return Promise.all(
         keys.map((key) => {
-          if (key !== CACHE_NAME) {
+          if (key.startsWith("nukechat-v-") && key !== CACHE_NAME) {
             console.log("[SW] Purging outdated cache:", key);
             return caches.delete(key);
           }
@@ -85,7 +85,7 @@ self.addEventListener("activate", (event) => {
       );
     })
   );
-  self.clients.claim();
+  event.waitUntil(self.clients.claim());
 });
 
 // Fetch: Smart offline routing
@@ -95,6 +95,7 @@ self.addEventListener("fetch", (event) => {
 
   // Skip non-GET, WebSocket protocols, and backend API routes
   if (
+    url.origin !== self.location.origin ||
     req.method !== "GET" ||
     url.protocol.startsWith("ws") ||
     url.pathname.startsWith("/api/") ||
@@ -115,11 +116,13 @@ self.addEventListener("fetch", (event) => {
           clearTimeout(timeoutId);
 
           if (networkRes && networkRes.ok) {
-            const copy = networkRes.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put("/index.html", copy.clone());
-              cache.put("/", copy);
-            });
+            // Only a clean home-page response may replace the offline app shell.
+            if (!url.search && (url.pathname === "/" || url.pathname === "/index.html")) {
+              const copy = networkRes.clone();
+              event.waitUntil(caches.open(CACHE_NAME).then(cache => Promise.all([
+                cache.put("/index.html", copy.clone()), cache.put("/", copy),
+              ])));
+            }
             return networkRes;
           }
         } catch (e) {

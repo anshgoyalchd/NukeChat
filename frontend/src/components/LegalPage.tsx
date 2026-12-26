@@ -39,30 +39,30 @@ export const LegalPage: React.FC<LegalPageProps> = ({ type, onBack }) => {
           /* Privacy Content */
           <div className="space-y-6 text-sm text-secondaryText leading-relaxed">
             <section className="space-y-2">
-              <h3 className="font-extrabold text-primaryText text-xs uppercase tracking-wider">1. No Personal Data Collection</h3>
+              <h3 className="font-extrabold text-primaryText text-xs uppercase tracking-wider">1. Accountless sessions</h3>
               <p>
-                NukeChat is built from the ground up as a zero-knowledge, accountless platform. We do not collect, request, or store any Personally Identifiable Information (PII) such as names, phone numbers, email addresses, or IP addresses.
+                You can join with a nickname without registering. The service processes connection addresses for rate limits and keeps participant names, avatars and identifiers while managing a room. Your browser remembers your alias and room details.
               </p>
             </section>
 
             <section className="space-y-2">
-              <h3 className="font-extrabold text-primaryText text-xs uppercase tracking-wider">2. End-to-End Encryption (E2EE)</h3>
+              <h3 className="font-extrabold text-primaryText text-xs uppercase tracking-wider">2. Timed messages</h3>
               <p>
-                In Timed Chat rooms, all text messages are encrypted client-side using the `AES-256-GCM` algorithm on your device. The keys are derived from your Room Code and are never transmitted to our servers. We only transport encrypted ciphertext payloads.
+                Your browser encrypts timed messages using AES-256-GCM. The room stores ciphertext and message metadata. The service knows both inputs used to derive the key, the room code and salt. Do not rely on this design to keep messages secret from the service.
               </p>
             </section>
 
             <section className="space-y-2">
-              <h3 className="font-extrabold text-primaryText text-xs uppercase tracking-wider">3. Serverless P2P Transfers</h3>
+              <h3 className="font-extrabold text-primaryText text-xs uppercase tracking-wider">3. File sharing and meetings</h3>
               <p>
-                In P2P Mesh mode, files and text messages bypass our servers entirely, moving directly from browser-to-browser via WebRTC Data Channels. No files are ever uploaded or cached on our infrastructure.
+                P2P file contents travel over WebRTC, which may use a relay. If direct channels are unavailable, the signaling server can relay chat text and file details. Meet questions also pass through the signaling service.
               </p>
             </section>
 
             <section className="space-y-2">
               <h3 className="font-extrabold text-primaryText text-xs uppercase tracking-wider">4. Ephemeral Storage Wiping</h3>
               <p>
-                Our databases are transient. Active chat records are stored in memory/temporary SQLite structures and are permanently, irrevocably deleted the moment the room timer hits zero, all participants leave, or a "Nuke" vote succeeds.
+                The service clears room records on expiry or a successful nuke vote. Empty rooms have a short reconnection window. Browsers may temporarily store file chunks. Participants can keep their own copies.
               </p>
             </section>
           </div>
@@ -81,7 +81,7 @@ export const LegalPage: React.FC<LegalPageProps> = ({ type, onBack }) => {
               <div>
                 <h3 className="font-extrabold text-primaryText text-xs uppercase tracking-wider">2. Irrevocable Deletion Notice</h3>
                 <p className="text-xs mt-1">
-                  Once a chat room is nuked, expired, or vacated, all records are instantly and permanently deleted from both our servers and client caches. There is absolutely no support line or backup mechanism to recover lost data.
+                  NukeChat does not offer recovery of deleted room data. Leaving a room allows others to continue chatting, and recipients may have saved copies.
                 </p>
               </div>
             </section>

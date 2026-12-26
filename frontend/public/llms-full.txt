@@ -1,47 +1,23 @@
-# Nuke Chat: Comprehensive Technical Architecture & Knowledge Base
+# Nuke Chat technical overview
 
-## Overview
-Nuke Chat (`https://nuke-chat.pages.dev/`) is a privacy-first, ephemeral instant messaging and file-sharing web application engineered to operate 100% within modern serverless edge architecture and client-side web standards.
+Nuke Chat is an accountless web app at https://nuke-chat.pages.dev/. Browsers can save a nickname, avatar and rejoin details. The service processes IP addresses for rate limiting.
 
-## Architecture & Cryptographic Protocols
+## Room modes
 
-### 1. Key Derivation & Client-Side Encryption (Timed Chat Mode)
-- **Algorithm**: AES-256-GCM (Authenticated Encryption with Associated Data).
-- **Key Derivation**: PBKDF2 (Password-Based Key Derivation Function 2) with 100,000 iterations of SHA-256 using the browser's native `crypto.subtle` Web Crypto API.
-- **Salt Generation**: Cryptographically secure 16-byte random salt generated server-side per room.
-- **Key Storage**: Keys exist strictly in browser JavaScript runtime memory and are never persisted to disk or transmitted to the server.
-- **Ciphertext Relay**: The Cloudflare Worker backend acts purely as an encrypted blind relay. It cannot read message content, inspect payloads, or decrypt stored state.
+- Timed chat supports up to 50 active participants. Browsers use Web Crypto with AES-256-GCM, a 12-byte IV and a key derived using PBKDF2 with SHA-256 and 100,000 iterations. Both inputs, the room code and the salt, are available to the service. SQLite stores temporary encrypted history.
+- P2P supports up to 12 participants. Files up to 100 MiB travel over WebRTC DataChannels and the receiver buffers file data in IndexedDB. Current clients compare the received file with the SHA-256 checksum in the offer. Text and file offers can pass through the signaling service.
+- Meet supports 60 participants including the presenter. The presenter shares media over WebRTC. Questions and hand raises use the room transport. Local operation depends on device connectivity and LAN setup.
 
-### 2. Peer-to-Peer WebRTC DataChannels (P2P Mesh Mode)
-- **Protocol**: Direct browser-to-browser WebRTC DataChannels secured by DTLS (Datagram Transport Layer Security) and SCTP (Stream Control Transmission Protocol).
-- **Zero Server Uploads**: Files, images, and messages travel directly across the peer connection. No server disk, bucket, or memory touches the transmitted files.
-- **Local Network / Offline Meetings**: When peers reside on the same Wi-Fi network, WebRTC STUN negotiation establishes direct LAN loopback connections, enabling high-speed transfers without consuming external internet bandwidth.
+## Room lifecycle
 
-### 3. Serverless Backend & Ephemeral Lifecycle
-- **Runtime**: Cloudflare Workers with Hono web framework.
-- **State Management**: Cloudflare Durable Objects. Each active chat room maps to an isolated Durable Object instance with an in-memory SQLite database.
-- **Destruction Guarantees**: When a room's timer expires (15m, 30m, 1h, or 2h) or when a Nuke Vote passes, the Durable Object deletes its SQLite storage and evicts its memory state. No cold storage, backups, or forensic snapshots exist.
-
-### 4. Democratic Nuke Voting Mechanism
-- Any active participant in a room may trigger a Nuke Vote.
-- When a simple majority of active room connections vote "NUKE", the backend:
-  1. Instantly executes SQLite `DROP TABLE` / record deletion.
-  2. Dispatches a broadcast WebSocket `NUKED` event to all connected clients.
-  3. Closes all WebSocket connections.
-- Each client browser executes a local cleanup hook, purging the IndexedDB message cache and localStorage session markers.
-
-## Use Cases & Target Audience
-1. **Journalists & Sources**: Ephemeral communication without email or phone number paper trails.
-2. **Remote Teams & Developers**: Temporary coordination rooms, standups, and incident response discussions without polluting corporate Slack/Discord logs.
-3. **Local Wi-Fi File Sharing**: Rapidly transferring large files between phones and laptops without AirDrop compatibility barriers or cloud upload limits.
-4. **Casual Privacy-Conscious Users**: Fast, disposable group chat rooms that leave zero digital footprints.
+Cloudflare Workers route requests to SQLite-backed Durable Objects. When the timer expires or a strict majority of active participants vote to end a room, the service removes its room records and closes connections. Connected clients attempt to clear local file data. This cannot erase saved recipient copies, screenshots or provider records.
 
 ## Frequently Asked Questions
 - **Q: Does Nuke Chat require a phone number or email?**  
   A: No. Nuke Chat is 100% accountless. No sign-up, email, phone number, or password is ever required.
 - **Q: Can the server operator read messages?**  
-  A: No. In Timed Chat mode, messages are encrypted with AES-256-GCM before leaving the device. In P2P mode, data flows directly between browsers via WebRTC without touching the server.
+  A: The service knows the inputs to timed message encryption. It can also receive Meet Q&A, relayed P2P text and file offers. Treat the service as trusted.
 - **Q: How long do chat rooms last?**  
-  A: The creator chooses an expiration timer (15 minutes, 30 minutes, 1 hour, or 2 hours). When the timer elapses, the room and all messages are permanently erased.
+  A: Timed rooms have presets of 15, 30, 60 and 120 minutes. P2P and Meet use two hours. A vote or prolonged absence can end a room earlier.
 - **Q: Is Nuke Chat open source?**  
   A: Yes, source code is available on GitHub at https://github.com/anshgoyalchd/NukeChat.
