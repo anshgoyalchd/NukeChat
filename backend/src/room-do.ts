@@ -1,5 +1,5 @@
 import { WsEnvelope, WsEventType } from "../../shared/types";
-import { roomCapacity } from "./room-policy";
+import { roomCapacity, votesRequired } from "./room-policy";
 
 const RECONNECT_MS = 10_000;
 const EMPTY_GRACE_MS = 5 * 60_000;
@@ -351,7 +351,7 @@ export class RoomDO implements DurableObject {
 
   private publishVotes(senderId: string, resolve: boolean) {
     const votesCount = this.countActiveNukeVotes();
-    const neededVotes = Math.floor(this.getActiveCount() / 2) + 1;
+    const neededVotes = votesRequired(this.getActiveCount());
     this.broadcast({
       type: WsEventType.NUKE_VOTE_CAST, senderId, timestamp: Date.now(),
       payload: { votesCount, neededVotes },

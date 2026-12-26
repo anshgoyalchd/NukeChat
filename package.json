@@ -3,12 +3,14 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
+    "build": "npm run build --workspace frontend && npm run offline:build",
     "offline:start": "node offline-meet/server/host-daemon.cjs",
     "offline:build": "npm run build --prefix offline-meet/client",
     "test": "npm test --workspaces && node --test offline-meet/server/host-daemon.test.cjs scripts/service-worker.test.cjs scripts/simulator.test.cjs",
     "test:worker": "node scripts/classroom-audit.cjs",
     "test:browser": "node scripts/browser-audit.cjs",
-    "typecheck": "tsc --noEmit -p backend && tsc --noEmit -p frontend && tsc --noEmit -p offline-meet/client",
+    "check:docs": "node scripts/check-docs.cjs",
+    "typecheck": "tsc --noUnusedLocals --noUnusedParameters --noEmit -p backend && tsc --noUnusedLocals --noUnusedParameters --noEmit -p frontend && tsc --noUnusedLocals --noUnusedParameters --noEmit -p offline-meet/client",
     "test:classroom": "node scripts/simulate-classroom.cjs",
     "test:50": "node scripts/simulate-classroom.cjs --count=50"
   },
@@ -17,7 +19,6 @@
     "frontend"
   ],
   "dependencies": {
-    "selfsigned": "^5.5.0",
     "ws": "^8.21.3"
   },
   "devDependencies": {

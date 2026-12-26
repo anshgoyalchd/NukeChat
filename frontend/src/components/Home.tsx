@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Shield, Clock, Zap, Shuffle, Plus, ArrowRight, ArrowDown, Activity, Loader2, KeyRound, Download, Linkedin, ExternalLink } from "lucide-react";
+import { Shield, Clock, Zap, Shuffle, Plus, ArrowDown, Activity, Loader2, KeyRound, Download, Linkedin, ExternalLink } from "lucide-react";
 import { usePWAInstall } from "../hooks/usePWAInstall";
 
 interface HomeProps {

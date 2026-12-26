@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Send, Users, Bomb, ArrowLeft, Loader2, ShieldCheck, Link2, Check, Clock } from "lucide-react";
+import { Send, Users, Bomb, ArrowLeft, Link2, Check, Clock } from "lucide-react";
 import { ParticipantPanel } from "./ParticipantPanel";
 import { UIMessage } from "./ActiveRoom";
 import { TextMessageBody, MessageCopyButton } from "./TextMessageBody";

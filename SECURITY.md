@@ -18,7 +18,7 @@ New P2P offers carry a SHA-256 checksum. A successful check means the reassemble
 
 - The browser stores a nickname, avatar and active-room marker locally. A tab keeps a session ID across refreshes. Public participant IDs identify roster entries. These are pseudonyms.
 - Keep the creator key private. Share the ordinary attendee link. The room checks the active socket generation, so an old connection cannot overwrite its replacement. Votes count once per active session.
-- The application processes connection addresses for per-isolate rate limits. Multiple people can share an address. See [admission limits](API.md#shared-addresses).
+- The application processes connection addresses for per-isolate rate limits. Multiple people can share an address. See [admission limits](docs/API.md#shared-addresses).
 - The browser uses Web Locks where available for conflicting room entries. This coordinates cooperating tabs under one origin. Separate profiles and devices have independent state.
 
 ## Cleanup boundaries

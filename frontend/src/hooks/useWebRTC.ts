@@ -141,7 +141,6 @@ interface ReceivingFile extends FileOfferPayload {
 export const useWebRTC = ({
   sessionId,
   selfPublicId,
-  roomCode,
   sendMessage,
   onTextReceived,
   onFileOffered,
@@ -289,7 +288,6 @@ export const useWebRTC = ({
 
     pc.onconnectionstatechange = () => {
       if (peersRef.current[remoteId]?.pc === pc) {
-        console.log(`[P2P] Peer ${remoteId} connectionState changed to:`, pc.connectionState);
         if (pc.connectionState === "connected") {
           peersRef.current[remoteId].connectionState = "connected";
         }
@@ -396,7 +394,6 @@ export const useWebRTC = ({
       if (hasOpened || peersRef.current[remoteId]?.dc !== dc) return;
       hasOpened = true;
 
-      console.log(`[P2P] Data Channel with ${remoteId} opened! readyState:`, dc.readyState);
       if (peersRef.current[remoteId]) {
         peersRef.current[remoteId].connectionState = "connected";
       }
@@ -436,7 +433,6 @@ export const useWebRTC = ({
     dc.onclose = () => {
       if (peersRef.current[remoteId]?.dc !== dc) return;
       interruptDownloads(remoteId);
-      console.log(`[P2P] Data Channel with ${remoteId} closed.`);
       updatePeersState();
     };
 
@@ -521,7 +517,6 @@ export const useWebRTC = ({
     const { type, data } = signal;
 
     if (type === "reconnect-request") {
-      console.log(`[P2P] Peer ${senderId} requested reconnection.`);
       reconnectPeer(senderId);
       return;
     }
@@ -553,7 +548,6 @@ export const useWebRTC = ({
             console.warn(`[P2P] Glare detected, ignoring offer from ${senderId} as impolite peer`);
             return;
           }
-          console.log(`[P2P] Glare detected, rolling back local description as polite peer for ${senderId}`);
           try {
             await item.pc.setLocalDescription({ type: "rollback" });
           } catch (e) {}
@@ -776,7 +770,6 @@ export const useWebRTC = ({
             // FileReader completes asynchronously and already yields between chunks.
             sendNextChunk();
           } else {
-            console.log(`[P2P] Finished sending file ${file.name} to ${targetPeerId}`);
             clearProgress(fileId);
           }
         } catch (err) {
@@ -995,14 +988,12 @@ export const useWebRTC = ({
     }
     reconnectThrottleRef.current[peerId] = now;
 
-    console.log(`[P2P] Reconnecting peer ${peerId}...`);
     const existing = peersRef.current[peerId];
     const isInitiator = myPeerId() > peerId;
 
     if (isInitiator) {
       // 1. If existing RTCPeerConnection is intact, attempt non-destructive native iceRestart first
       if (existing?.pc?.signalingState === "stable" && existing.dc?.readyState !== "closed") {
-        console.log(`[P2P] Initiating native iceRestart offer for ${peerId}...`);
         const pc = existing.pc;
         pc
           .createOffer({ iceRestart: true })
@@ -1041,7 +1032,6 @@ export const useWebRTC = ({
 
   // Reconnect all peers that are not in open state
   const reconnectAll = () => {
-    console.log("[P2P] Reconnecting all inactive peers...");
     Object.keys(peersRef.current).forEach((peerId) => {
       const item = peersRef.current[peerId];
       const isConnected = item.dc?.readyState === "open";
@@ -1053,7 +1043,7 @@ export const useWebRTC = ({
 
   // Public: Coordinate join checklist updates
   const handleRoomJoined = (
-    joiningId: string, identity: string, avatar: string, list: any[],
+    joiningId: string, _identity: string, _avatar: string, list: any[],
     assignedId?: string, reconnectingIds: string[] = []
   ) => {
     // The private join confirmation can run before React commits the new ID.
@@ -1101,10 +1091,7 @@ export const useWebRTC = ({
         );
 
         if (isInitiator && !isConnected) {
-          console.log(`[P2P] Deterministic initiator for peer ${p.id}: initiating connection offer.`);
           initiatePeerConnection(p.id, p.identity, p.avatar);
-        } else if (!isInitiator) {
-          console.log(`[P2P] Deterministic responder for peer ${p.id}: awaiting offer from peer.`);
         }
       }
     });

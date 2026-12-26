@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const esbuild = require('esbuild');
+const { BLOG_POSTS } = require("../src/blog/posts.ts");
 
 const distDir = path.resolve(__dirname, '../dist');
 const templatePath = path.join(distDir, 'index.html');
@@ -11,18 +11,6 @@ if (!fs.existsSync(templatePath)) {
 }
 
 const template = fs.readFileSync(templatePath, 'utf-8');
-
-// Bundle and load posts.ts
-const postsSourcePath = path.resolve(__dirname, '../src/blog/posts.ts');
-const buildResult = esbuild.buildSync({
-  entryPoints: [postsSourcePath],
-  write: false,
-  format: 'cjs'
-});
-
-const m = { exports: {} };
-eval('(function(module, exports){ ' + buildResult.outputFiles[0].text + ' })(m, m.exports)');
-const BLOG_POSTS = m.exports.BLOG_POSTS || [];
 
 console.log(`[prerender] Loaded ${BLOG_POSTS.length} blog posts.`);
 

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { Bomb, RotateCcw, Home } from "lucide-react";
+import { Home } from "lucide-react";
 
 interface NukeAnimationProps {
   onComplete: () => void;
@@ -9,12 +9,10 @@ interface NukeAnimationProps {
 
 export const NukeAnimation: React.FC<NukeAnimationProps> = ({ onComplete, onGoHome }) => {
   const [stage, setStage] = useState<"warning" | "flash" | "explosion" | "radioactive" | "nuked">("warning");
-  const [reducedMotion, setReducedMotion] = useState(false);
 
   useEffect(() => {
     // Check for prefers-reduced-motion
     const mediaQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-    setReducedMotion(mediaQuery.matches);
 
     if (mediaQuery.matches) {
       // If user prefers reduced motion, skip complex animations and jump straight to nuked final screen after a brief fade

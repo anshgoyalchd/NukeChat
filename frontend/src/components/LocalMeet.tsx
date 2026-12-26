@@ -109,7 +109,6 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
   startScreenShare,
   startCameraShare,
   switchCameraFacingMode,
-  cycleCameraLens,
   stopBroadcast,
   toggleMic,
   retryStudentConnection,
@@ -145,7 +144,6 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
   const [offlineModalTab, setOfflineModalTab] = useState<"qr" | "scan" | "daemon">(isHost ? "qr" : "scan");
   const [generatedQrString, setGeneratedQrString] = useState<string | null>(null);
   const [isGeneratingQr, setIsGeneratingQr] = useState(false);
-  const [scannerActive, setScannerActive] = useState(false);
   const [scanStatus, setScanStatus] = useState<string | null>(null);
   const [manualTokenInput, setManualTokenInput] = useState("");
   const qrCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -192,7 +190,6 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
     if (scannerVideoRef.current) {
       scannerVideoRef.current.srcObject = null;
     }
-    setScannerActive(false);
   };
 
   const handleScannedPayload = async (raw: string) => {
@@ -244,7 +241,6 @@ export const LocalMeet: React.FC<LocalMeetProps> = ({
 
   const startScanner = async (preferredDeviceId?: string) => {
     const generation = ++scannerGeneration.current;
-    setScannerActive(true);
     setScanStatus("Opening camera...");
     try {
       if (scannerStreamRef.current) {

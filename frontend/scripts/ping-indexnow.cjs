@@ -1,17 +1,6 @@
 const https = require('https');
-const fs = require('fs');
-const path = require('path');
-
-// Dynamically extract slugs from posts.ts
-const postsPath = path.resolve(__dirname, '../src/blog/posts.ts');
-const postsContent = fs.readFileSync(postsPath, 'utf-8');
-
-const slugRegex = /slug:\s*'([^']+)'/g;
-const slugs = [];
-let match;
-while ((match = slugRegex.exec(postsContent)) !== null) {
-  slugs.push(match[1]);
-}
+const { BLOG_POSTS } = require("../src/blog/posts.ts");
+const slugs = BLOG_POSTS.map(post => post.slug);
 
 const cleanUrls = [
   'https://nuke-chat.pages.dev/',

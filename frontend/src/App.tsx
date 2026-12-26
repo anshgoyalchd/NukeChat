@@ -8,7 +8,7 @@ import { IdentitySetup } from "./components/IdentitySetup";
 import { LegalPage } from "./components/LegalPage";
 import { BlogPage } from "./components/BlogPage";
 import { BLOG_POSTS } from "./blog/posts";
-import { Shuffle, Loader2 } from "lucide-react";
+import { Shuffle } from "lucide-react";
 import { RoomType, RoomVisibility } from "../../shared/types";
 import { wipeDatabase } from "./utils/db";
 import { safeRandomUUID } from "./utils/uuid";
@@ -455,7 +455,6 @@ export default function App() {
       }
       // Offline fallback for Local Meet:
       if (params.type === "meet") {
-        console.log("[App] Offline meet creation triggered without internet.");
         // BUG-008 fix: crypto-random offline code
         const offlineBytes = crypto.getRandomValues(new Uint8Array(4));
         const offlineNum = 100000 + (((offlineBytes[0] << 16) | (offlineBytes[1] << 8) | offlineBytes[2]) % 900000);
@@ -492,7 +491,6 @@ export default function App() {
     if (!cleanCode || roomLocked(cleanCode)) return;
     setErrorMessage(null);
     setOfflineCandidateCode(null);
-    console.log("[App] Joining offline classroom directly for code:", cleanCode);
     setRoomCode(cleanCode);
     setRoomType("meet");
     const savedExpiry = localStorage.getItem("nukechat_active_room_code") === cleanCode
@@ -545,7 +543,6 @@ export default function App() {
     // 1. Check whether user is already offline
     const isOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
     if (!isOnline) {
-      console.log("[App] User is currently offline. Presenting offline join option for code:", cleanCode);
       setIsActionPending(false);
       setErrorMessage("You are offline (no internet). Connect to this room directly over local Wi-Fi:");
       setOfflineCandidateCode(cleanCode);
@@ -607,7 +604,6 @@ export default function App() {
         return;
       }
       // Cloud server unreachable or offline Wi-Fi without WAN
-      console.log("[App] Server unreachable (likely offline Wi-Fi). Presenting offline join option for code:", cleanCode);
       setErrorMessage("Cannot reach cloud server. If this room is hosted on your local Wi-Fi, join offline:");
       setOfflineCandidateCode(cleanCode);
     } finally {

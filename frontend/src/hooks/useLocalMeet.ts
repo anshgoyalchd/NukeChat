@@ -35,6 +35,10 @@ interface UseLocalMeetProps {
   onWanRestored?: () => void;
 }
 
+function preferHostCandidate(a: RTCIceCandidateInit, b: RTCIceCandidateInit) {
+  return Number(!!b.candidate?.includes("typ host")) - Number(!!a.candidate?.includes("typ host"));
+}
+
 export const useLocalMeet = ({
   enabled = true,
   expiresAt,
@@ -257,7 +261,6 @@ export const useLocalMeet = ({
     studentDataChannelsRef.current[studentId] = dc;
 
     dc.onopen = () => {
-      console.log(`[LocalMeet] Direct LAN DataChannel opened with student ${studentId}`);
       try {
         dc.send(
           JSON.stringify({
@@ -275,7 +278,6 @@ export const useLocalMeet = ({
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === "PEER_IDENTITY") {
-          console.log(`[LocalMeet] Discovered student over direct LAN: ${msg.identity} (${studentId})`);
           lanParticipantsRef.current[studentId] = {
             id: studentId,
             identity: msg.identity || "Student",
@@ -443,7 +445,6 @@ export const useLocalMeet = ({
     // Send ICE candidates immediately
     pc.onicecandidate = (event) => {
       if (event.candidate) {
-        console.log(`[LocalMeet] Host generated ICE candidate for ${studentId}:`, event.candidate.candidate);
         sendSignalToPeer(studentId, {
           type: "ice-candidate",
           data: event.candidate,
@@ -452,7 +453,6 @@ export const useLocalMeet = ({
     };
 
     pc.oniceconnectionstatechange = () => {
-      console.log(`[LocalMeet] Host peer connection to student ${studentId} state:`, pc.iceConnectionState);
       if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
         checkPeerTopology(pc).then((topo) => {
           setPeerTopologyMap((prev) => ({ ...prev, [studentId]: topo }));
@@ -477,7 +477,6 @@ export const useLocalMeet = ({
     hostDataChannelRef.current = dc;
 
     dc.onopen = () => {
-      console.log("[LocalMeet] Student LAN DataChannel opened with Host");
       try {
         dc.send(
           JSON.stringify({
@@ -495,7 +494,6 @@ export const useLocalMeet = ({
       try {
         const msg = JSON.parse(event.data);
         if (msg.type === "PEER_IDENTITY") {
-          console.log(`[LocalMeet] Student received Host identity over direct LAN: ${msg.identity}`);
           lanParticipantsRef.current[presenterId] = {
             id: presenterId,
             identity: msg.identity || "Teacher",
@@ -546,7 +544,6 @@ export const useLocalMeet = ({
     // Send ICE candidates immediately
     pc.onicecandidate = (event) => {
       if (event.candidate && hostId) {
-        console.log(`[LocalMeet] Student generated ICE candidate for host:`, event.candidate.candidate);
         sendSignalToPeer(hostId, {
           type: "ice-candidate",
           data: event.candidate,
@@ -557,7 +554,6 @@ export const useLocalMeet = ({
     // Connection Health Monitor
     pc.oniceconnectionstatechange = () => {
       const state = pc.iceConnectionState;
-      console.log("[LocalMeet] Student ICE state changed:", state);
 
       if (state === "connected" || state === "completed") {
         setStreamHealth("live");
@@ -585,7 +581,6 @@ export const useLocalMeet = ({
 
     pc.onconnectionstatechange = () => {
       const state = pc.connectionState;
-      console.log("[LocalMeet] Student PeerConnection state:", state);
       if (state === "connected") {
         setStreamHealth("live");
       } else if (state === "failed") {
@@ -594,7 +589,6 @@ export const useLocalMeet = ({
     };
 
     pc.ontrack = (event) => {
-      console.log("[LocalMeet] Student received remote track:", event.track.kind, event.track.id);
       
       setRemoteStream((prev) => {
         const newStream = new MediaStream();
@@ -614,12 +608,7 @@ export const useLocalMeet = ({
       setIsHostPresenting(true);
       setStreamHealth("live");
 
-      event.track.onmute = () => {
-        console.log("[LocalMeet] Remote track muted (idle screen or paused frames)");
-      };
-
       event.track.onunmute = () => {
-        console.log("[LocalMeet] Remote track active");
         setIsHostPresenting(true);
         setStreamHealth("live");
         setRemoteStream((prev) => {
@@ -743,7 +732,6 @@ export const useLocalMeet = ({
   // Public: Retry Connection (for students if connection was interrupted)
   const retryStudentConnection = useCallback(() => {
     if (isHost) return;
-    console.log("[LocalMeet] Attempting to reconnect to host:", hostId);
     setStreamHealth("buffering");
     setRemoteStream(null);
     setIsHostPresenting(false);
@@ -778,7 +766,6 @@ export const useLocalMeet = ({
 
   // Unified WAN Restored handler (called by active probe or window event)
   const handleWanRestored = useCallback(async () => {
-    console.log("[LocalMeet] Internet/WAN restored! Reconnecting cloud signaling & remote peers...");
     internetStateRef.current = "online";
     setInternetState("online");
 
@@ -798,7 +785,6 @@ export const useLocalMeet = ({
         if (peerTopologyMap[studentId] !== "star_lan") {
           const pc = studentPeersRef.current[studentId];
           if (pc && pc.signalingState !== "closed") {
-            console.log(`[LocalMeet] Triggering ICE restart for remote student ${studentId}`);
             await sendOfferToStudent(studentId, pc, true /* iceRestart */);
           }
         }
@@ -813,7 +799,6 @@ export const useLocalMeet = ({
 
   // Unified WAN Lost handler (called by active probe or window event)
   const handleWanLost = useCallback(() => {
-    console.log("[LocalMeet] Internet/WAN disconnected. Star LAN peers remain active without interruption.");
     internetStateRef.current = "offline";
     setInternetState("offline");
     if (!isHost && connectionTopology !== "star_lan") {
@@ -862,7 +847,6 @@ export const useLocalMeet = ({
         if (!isMounted) return;
         consecutiveFailures++;
         if (consecutiveFailures >= 2 && internetStateRef.current !== "offline") {
-          console.log("[LocalMeet] Active WAN probe: internet disconnected. Star LAN preserved.");
           wanHandlers.current.handleWanLost();
         }
       } finally {
@@ -903,7 +887,6 @@ export const useLocalMeet = ({
     if (isHost) {
       // HOST receives signals from students
       if (type === "reconnect-request") {
-        console.log(`[LocalMeet] Student ${senderId} requested reconnection`);
         let pc = studentPeersRef.current[senderId];
         // If student explicitly requested reconnection, their connection was likely reset/recreated.
         // If our current PC is closed, failed, or stuck in non-stable signaling, recreate it cleanly:
@@ -920,13 +903,12 @@ export const useLocalMeet = ({
       if (type === "sdp-answer") {
         try {
           if (pc.signalingState !== "have-local-offer") {
-            console.log(`[LocalMeet] Skipping stale sdp-answer from ${senderId} (state is ${pc.signalingState})`);
             return;
           }
           await pc.setRemoteDescription(new RTCSessionDescription(data));
           // Drain queued ICE candidates for this student, prioritizing direct LAN host candidates first
           const queue = studentCandidatesQueueRef.current[senderId] || [];
-          queue.sort((a, b) => (a.candidate?.includes("typ host") ? -1 : 1));
+          queue.sort(preferHostCandidate);
           while (queue.length > 0) {
             const candidate = queue.shift();
             if (candidate) {
@@ -965,7 +947,6 @@ export const useLocalMeet = ({
     } else {
       // STUDENT receives signals from Host
       if (type === "broadcast-stopped") {
-        console.log("[LocalMeet] Host broadcast stopped signal received");
         setIsHostPresenting(false);
         setStreamHealth("ended");
         setRemoteStream(null);
@@ -973,7 +954,6 @@ export const useLocalMeet = ({
       }
 
       if (type === "broadcast-started") {
-        console.log("[LocalMeet] Host broadcast started/resumed signal received.");
         setIsHostPresenting(true);
         setStreamHealth("live");
 
@@ -985,7 +965,6 @@ export const useLocalMeet = ({
             .filter((t): t is MediaStreamTrack => Boolean(t && t.readyState !== "ended"));
           const hasVideoTrack = liveTracks.some((t) => t.kind === "video");
           if (hasVideoTrack) {
-            console.log(`[LocalMeet] Auto-restored remoteStream with ${liveTracks.length} live tracks from existing connection`);
             setRemoteStream(new MediaStream(liveTracks));
             return;
           }
@@ -1000,7 +979,6 @@ export const useLocalMeet = ({
             .map((r) => r.track)
             .filter((t): t is MediaStreamTrack => Boolean(t && t.readyState !== "ended")) || [];
           if (!currentLiveTracks.some((t) => t.kind === "video")) {
-            console.log("[LocalMeet] No live video track arrived after grace period. Auto-requesting host broadcast stream...");
             retryStudentConnectionRef.current();
           }
         }, 1200);
@@ -1017,7 +995,7 @@ export const useLocalMeet = ({
         try {
           await pc.setRemoteDescription(new RTCSessionDescription(data));
           // Drain queued ICE candidates from host, prioritizing direct LAN host candidates first
-          hostCandidatesQueueRef.current.sort((a, b) => (a.candidate?.includes("typ host") ? -1 : 1));
+          hostCandidatesQueueRef.current.sort(preferHostCandidate);
           while (hostCandidatesQueueRef.current.length > 0) {
             const candidate = hostCandidatesQueueRef.current.shift();
             if (candidate) {
@@ -1042,7 +1020,6 @@ export const useLocalMeet = ({
             .map((r) => r.track)
             .filter((t): t is MediaStreamTrack => Boolean(t && t.readyState === "live"));
           if (liveTracks.length > 0) {
-            console.log(`[LocalMeet] Attached ${liveTracks.length} live tracks after sdp-offer`);
             setRemoteStream((prev) => {
               const stream = prev || new MediaStream();
               liveTracks.forEach((t) => {
@@ -1269,7 +1246,6 @@ export const useLocalMeet = ({
 
           if (audioCtx.state === "running") {
             audioTrackToAdd = dest.stream.getAudioTracks()[0];
-            console.log("[LocalMeet] Successfully mixed screen audio and microphone via WebAudio API");
           } else {
             console.warn("[LocalMeet] AudioContext suspended, falling back to direct screen audio track");
             audioTrackToAdd = screenAudioTracks[0];
@@ -1280,11 +1256,9 @@ export const useLocalMeet = ({
         }
       } else if (hasScreenAudio) {
         // Pure digital screen/tab audio (e.g. YouTube / video file playback)
-        console.log("[LocalMeet] Using pristine digital screen audio track (zero WebAudio degradation)");
         audioTrackToAdd = screenAudioTracks[0];
       } else if (micStream && micStream.getAudioTracks().length > 0) {
         // Microphone audio only
-        console.log("[LocalMeet] Using microphone audio track");
         audioTrackToAdd = micStream.getAudioTracks()[0];
       }
 
@@ -1480,7 +1454,6 @@ export const useLocalMeet = ({
 
     const generation = ++captureGeneration.current;
     let nextMode: "environment" | "user" = cameraFacingMode === "environment" ? "user" : "environment";
-    console.log(`[LocalMeet] Switching camera facingMode from ${cameraFacingMode} to ${nextMode}...`);
 
     // 1. Find existing video and audio tracks
     const oldVideoTrack =
@@ -1547,7 +1520,6 @@ export const useLocalMeet = ({
     // 6. Seamlessly replace video track on all connected student peers via WebRTC replaceTrack
     pushTracksToAllStudents(newCombinedStream);
 
-    console.log(`[LocalMeet] Camera successfully switched to ${nextMode}`);
   };
 
   // Cycle through available back camera lenses (e.g. 1x, 2x, 0.5x)
@@ -1744,7 +1716,6 @@ export const useLocalMeet = ({
 
             // If peer does not exist, or is stale, OR this is the student that just joined/reconnected:
             if (isStale || p.id === joiningId) {
-              console.log(`[LocalMeet] Establishing connection & sending broadcast offer to student ${p.id}`);
               const freshPc = createHostToStudentConnection(p.id);
               sendOfferToStudent(p.id, freshPc, isStale);
             }
@@ -1775,10 +1746,8 @@ export const useLocalMeet = ({
           currentPc.iceConnectionState === "completed" ||
           currentPc.connectionState === "connected");
       if (isConnected) {
-        console.log("[LocalMeet] Already connected to host. Preserving active stream.");
         return;
       }
-      console.log("[LocalMeet] Host discovered as", hostId, "- requesting broadcast stream");
       createStudentToHostConnection();
       sendSignalToPeer(hostId, {
         type: "reconnect-request",

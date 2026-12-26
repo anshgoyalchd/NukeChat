@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Clock, Shield, Users, ArrowLeft, Loader2 } from "lucide-react";
+import { Shield, Users, ArrowLeft, Loader2 } from "lucide-react";
 import { RoomType, RoomVisibility } from "../../../shared/types";
 
 interface CreateRoomProps {

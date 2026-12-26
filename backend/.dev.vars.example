@@ -1,0 +1,3 @@
+# Optional local TURN provider settings. Keep actual credentials in .dev.vars.
+METERED_APP_NAME=
+METERED_API_KEY=

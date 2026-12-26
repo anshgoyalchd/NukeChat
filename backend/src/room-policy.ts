@@ -7,3 +7,7 @@ export function roomCapacity(type: string, env: Partial<Env>): number {
   const capacity = Number(configured);
   return Number.isSafeInteger(capacity) && capacity > 0 ? capacity : fallback;
 }
+
+export function votesRequired(active: number): number {
+  return Math.floor(active / 2) + 1;
+}

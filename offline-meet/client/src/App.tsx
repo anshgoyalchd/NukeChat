@@ -1,16 +1,11 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Video,
-  VideoOff,
-  Mic,
-  MicOff,
   Monitor,
-  MonitorOff,
   Hand,
   MessageSquare,
   Users,
   Wifi,
-  Share2,
   Copy,
   Check,
   Radio,
@@ -49,7 +44,6 @@ export default function App() {
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
 
   // WebSocket & Signaling State
-  const [wsConnected, setWsConnected] = useState(false);
   const [participants, setParticipants] = useState<any[]>([]);
   const [handsRaised, setHandsRaised] = useState<Set<string>>(new Set());
   const [myHandRaised, setMyHandRaised] = useState(false);
@@ -62,11 +56,8 @@ export default function App() {
   // Media & WebRTC State (Host)
   const [isBroadcasting, setIsBroadcasting] = useState(false);
   const [broadcastType, setBroadcastType] = useState<"camera" | "screen" | null>(null);
-  const [isMicOn, setIsMicOn] = useState(true);
-  const [streamQuality, setStreamQuality] = useState<"1080p" | "720p">("1080p");
   const hostVideoRef = useRef<HTMLVideoElement | null>(null);
   const hostStreamRef = useRef<MediaStream | null>(null);
-  const micStreamRef = useRef<MediaStream | null>(null);
 
   // Media & WebRTC State (Attendee)
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
@@ -167,7 +158,6 @@ export default function App() {
     wsRef.current = ws;
 
     ws.onopen = () => {
-      setWsConnected(true);
     };
 
     ws.onmessage = async (event) => {
@@ -253,7 +243,6 @@ export default function App() {
     };
 
     ws.onclose = (event) => {
-      setWsConnected(false);
       setDiscoveryError(event.reason || "The classroom disconnected. Please rejoin.");
       setRole("lobby");
     };
